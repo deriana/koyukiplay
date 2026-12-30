@@ -1,0 +1,51 @@
+# KoyukiPlay (`koyukiplay`)
+
+A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, tailored for local high-bit-depth anime and film playback (MKV, 10-bit HEVC/AV1, Hi10P fallback, complex ASS/SSA subtitles, GPU upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., `nahiwatch`).
+
+See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture, invariants, and phased roadmap.
+
+## Current Status
+
+- **Phase 0 — Toolchain, Core Primitives & Test Harness:** In progress / foundational core primitives (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`) and Catch2 unit/stress tests.
+
+## Building & Testing
+
+### Windows (MSVC 2022 + Ninja)
+
+From a Visual Studio 2022 Developer Command Prompt (or after calling `vcvars64.bat`):
+
+```powershell
+cmake --preset windows-msvc-debug
+cmake --build --preset windows-msvc-debug
+ctest --preset windows-msvc-debug --output-on-failure
+```
+
+AddressSanitizer build:
+
+```powershell
+cmake --preset windows-msvc-asan
+cmake --build --preset windows-msvc-asan
+ctest --preset windows-msvc-asan --output-on-failure
+```
+
+### Linux (Clang 17+ / GCC 13+ + Ninja)
+
+```bash
+cmake --preset linux-clang-debug
+cmake --build --preset linux-clang-debug
+ctest --preset linux-clang-debug --output-on-failure
+```
+
+ThreadSanitizer / AddressSanitizer builds:
+
+```bash
+cmake --preset linux-tsan
+cmake --build --preset linux-tsan
+ctest --preset linux-tsan --output-on-failure
+```
+
+## Directory Layout
+
+- `docs/` — PRD, architecture notes, and benchmarks
+- `src/core/` — Dependency-free C++20 core primitives (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`)
+- `tests/` — Catch2 unit and concurrency stress tests

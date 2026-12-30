@@ -1,0 +1,42 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+.cache/
+compile_commands.json
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+.DS_Store
+Thumbs.db
+
+# Compiled outputs
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.a
+*.dll
+*.so
+*.dylib
+*.exe
+
+# Local test media corpus (PRD §9.3)
+tests/media/
+*.mkv
+*.mp4
+*.webm
+*.flac
+*.opus
+*.ass
+*.srt
+
+# vcpkg
+vcpkg_installed/

@@ -67,6 +67,43 @@ void operator delete(void* ptr, std::size_t) noexcept {
 }
 #endif
 
+TEST_CASE("Volume changes glide, mute reaches silence, and both kernels agree", "[dsp][simd]") {
+    using koyuki::dsp::VolumeNode;
+    constexpr size_t kFrames = 333; // Neither a multiple of the vector size nor a whole glide
+    constexpr uint32_t kSr = 48000;
+
+    for (const uint32_t channels : {1U, 2U, 6U}) {
+        VolumeNode scalar(SimdBackend::Scalar);
+        VolumeNode avx2(SimdBackend::Avx2);
+        float previous = 1.0f;
+        for (const float gain : {1.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.9f, 1.9f}) {
+            scalar.set_gain(gain);
+            avx2.set_gain(gain);
+            // A constant signal turns the output into the gain itself.
+            std::vector<float> a(kFrames * channels, 1.0f);
+            std::vector<float> b = a;
+            scalar.process({a.data(), kFrames, channels, kSr});
+            avx2.process({b.data(), kFrames, channels, kSr});
+            for (size_t i = 0; i < a.size(); ++i) {
+                REQUIRE(std::abs(a[i] - b[i]) < 1e-5f);
+            }
+            for (size_t f = 0; f < kFrames; ++f) {
+                REQUIRE(std::abs(a[f * channels] - previous) < 0.005f);
+                previous = a[f * channels];
+            }
+        }
+        VolumeNode muted(SimdBackend::Avx2);
+        muted.set_gain(0.0f);
+        muted.reset();
+        std::vector<float> a(kFrames * channels, 1.0f);
+        muted.process({a.data(), kFrames, channels, kSr});
+        REQUIRE(std::all_of(a.begin(), a.end(), [](float s) { return s == 0.0f; }));
+        muted.set_gain(std::numeric_limits<float>::quiet_NaN());
+        muted.process({a.data(), kFrames, channels, kSr});
+        REQUIRE(a[0] == 0.0f);
+    }
+}
+
 TEST_CASE("DSP SIMD AVX2 matches Scalar within < 1e-5 across full DspChain", "[phase4][dsp][simd]") {
     constexpr size_t kFrames = 2048;
     constexpr uint32_t kSr = 48000;
@@ -84,6 +121,7 @@ TEST_CASE("DSP SIMD AVX2 matches Scalar within < 1e-5 across full DspChain", "[p
         chain.set_eq_band_gain_db(5, 4.0f);
         chain.set_eq_band_gain_db(7, 2.0f);
         chain.set_eq_band_gain_db(9, -1.5f);
+        chain.set_volume_gain(0.8f);
         chain.reset();
     };
 

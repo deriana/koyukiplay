@@ -102,6 +102,12 @@ KOYUKI_API int  koyuki_engine_seek_ns(KoyukiEngine* engine, int64_t target_ns);
 KOYUKI_API int koyuki_engine_set_audio_track(KoyukiEngine* engine, int32_t track_index);
 KOYUKI_API int koyuki_engine_set_sub_track(KoyukiEngine* engine, int32_t track_index);
 
+/*
+ * Volume from 0.0 (silent) through 1.0 (as in the file) to 1.25. Values outside are clamped, NaN is
+ * ignored. The change glides over 10 ms, and the setting is kept when another file is opened.
+ */
+KOYUKI_API void koyuki_engine_set_volume(KoyukiEngine* engine, double volume);
+
 /* Audio DSP & GPU shader controls. */
 KOYUKI_API void koyuki_engine_set_night_mode(KoyukiEngine* engine, uint8_t enabled);
 KOYUKI_API void koyuki_engine_set_shader_mode(KoyukiEngine* engine, KoyukiShaderMode mode);

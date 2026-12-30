@@ -10,7 +10,7 @@ namespace koyuki::dsp {
 #endif
 
 // Fixed pre-allocated real-time DSP chain (zero heap alloc, zero mutex inside process()):
-// NightModeDRC -> VoiceClarity -> 10-Band ParametricEQ -> TruePeakLimiter.
+// NightModeDRC -> VoiceClarity -> 10-Band ParametricEQ -> Volume -> TruePeakLimiter.
 class DspChain {
 public:
     DspChain() noexcept;
@@ -33,6 +33,9 @@ public:
         eq_.set_band_gain_db(band, gain_db);
     }
 
+    // Linear amplitude; 1 leaves the signal unchanged.
+    void set_volume_gain(float gain) noexcept { volume_.set_gain(gain); }
+
     void set_backend(simd::SimdBackend backend) noexcept;
     [[nodiscard]] bool avx2_active() const noexcept {
         return backend_ == simd::SimdBackend::Avx2 && simd::avx2_supported();
@@ -48,6 +51,7 @@ private:
     NightModeDrcNode night_mode_;
     VoiceClarityNode voice_clarity_;
     ParametricEqNode eq_;
+    VolumeNode volume_;
     TruePeakLimiterNode limiter_;
 };
 

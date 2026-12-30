@@ -224,6 +224,14 @@ int koyuki_engine_set_sub_track(KoyukiEngine* engine, int32_t track_index) {
     }
 }
 
+void koyuki_engine_set_volume(KoyukiEngine* engine, double volume) {
+    if (engine == nullptr || !engine->playback) {
+        return;
+    }
+    std::scoped_lock lock(engine->mutex);
+    engine->playback->set_volume(volume);
+}
+
 void koyuki_engine_set_night_mode(KoyukiEngine* engine, uint8_t enabled) {
     if (engine == nullptr || !engine->playback) {
         return;

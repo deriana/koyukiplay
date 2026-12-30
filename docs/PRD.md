@@ -184,7 +184,8 @@ Rantai DSP bawaan yang ditulis sendiri (masing-masing dengan backend **Scalar** 
 1. `NightModeDrcNode`: Dynamic Range Compressor (envelope follower + soft-knee gain reduction + makeup gain) agar dialog anime terdengar jelas tanpa ledakan yang terlalu keras saat malam hari.
 2. `VoiceClarityNode`: Biquad peaking/shelf filter (300 Hz – 3.4 kHz).
 3. `ParametricEqNode`: 10-band biquad IIR cascade dengan parameter smoothing (anti click/pop).
-4. `TruePeakLimiterNode`: Soft limiter di ujung rantai untuk mencegah clipping (`[-1.0f, +1.0f]`).
+4. `VolumeNode`: Volume 0-125% dan mute dengan perubahan halus 10 ms, sebelum limiter.
+5. `TruePeakLimiterNode`: Soft limiter di ujung rantai untuk mencegah clipping (`[-1.0f, +1.0f]`).
 
 ### 6.3 Public C-ABI (`include/koyukiplay/c_api.h`)
 Didesain minimal dan ramah Rust FFI (`nahiwatch`):
@@ -216,6 +217,7 @@ void          koyuki_engine_pause(KoyukiEngine* engine);
 int           koyuki_engine_seek_ns(KoyukiEngine* engine, int64_t target_ns);
 int           koyuki_engine_set_audio_track(KoyukiEngine* engine, int32_t track_index);
 int           koyuki_engine_set_sub_track(KoyukiEngine* engine, int32_t track_index);
+void          koyuki_engine_set_volume(KoyukiEngine* engine, double volume);
 void          koyuki_engine_set_night_mode(KoyukiEngine* engine, uint8_t enabled);
 void          koyuki_engine_set_shader_mode(KoyukiEngine* engine, KoyukiShaderMode mode);
 int           koyuki_engine_poll_video_frame(KoyukiEngine* engine, KoyukiVideoFrame* out_frame);

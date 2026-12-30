@@ -245,6 +245,50 @@ void ParametricEqNode::reset() noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// VolumeNode
+// ---------------------------------------------------------------------------
+VolumeNode::VolumeNode(simd::SimdBackend backend) noexcept : backend_(backend) {}
+
+void VolumeNode::set_gain(float gain) noexcept {
+    if (std::isfinite(gain)) {
+        target_gain_.store(std::clamp(gain, 0.0f, kMaxGain), std::memory_order_release);
+    }
+}
+
+void VolumeNode::process(AudioBufferView buffer) noexcept {
+    if (buffer.interleaved == nullptr || buffer.frame_count == 0 || buffer.channel_count == 0) {
+        return;
+    }
+    const float target = target_gain_.load(std::memory_order_acquire);
+    const size_t channels = buffer.channel_count;
+    size_t ramped = 0;
+    if (current_gain_ != target) {
+        const size_t glide_frames = std::max<size_t>(buffer.sample_rate / 100U, 1U);
+        const float step = (target - current_gain_) / static_cast<float>(glide_frames);
+        ramped = std::min(glide_frames, buffer.frame_count);
+        simd::apply_gain_ramp(
+            buffer.interleaved, ramped, channels, current_gain_, step, backend_);
+        // The rest of a glide longer than this buffer starts over from here, which slows its
+        // tail a little and keeps the state down to one number.
+        current_gain_ = ramped == glide_frames ? target
+                                               : current_gain_ + step * static_cast<float>(ramped);
+        if (std::abs(current_gain_ - target) < 1e-4f) {
+            current_gain_ = target;
+        }
+    }
+    if (ramped < buffer.frame_count && current_gain_ != 1.0f) {
+        simd::apply_gain(buffer.interleaved + ramped * channels,
+                         (buffer.frame_count - ramped) * channels,
+                         current_gain_,
+                         backend_);
+    }
+}
+
+void VolumeNode::reset() noexcept {
+    current_gain_ = target_gain_.load(std::memory_order_acquire);
+}
+
+// ---------------------------------------------------------------------------
 // TruePeakLimiterNode
 // ---------------------------------------------------------------------------
 TruePeakLimiterNode::TruePeakLimiterNode(simd::SimdBackend backend) noexcept : backend_(backend) {}

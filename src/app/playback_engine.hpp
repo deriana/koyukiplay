@@ -38,6 +38,7 @@ struct PlaybackStats {
     int64_t duration_ns{0};
     double av_drift_ms{0.0};
     double speed{1.0};
+    double volume{1.0};
     uint64_t presented_frames{0};
     uint64_t dropped_frames{0};
     uint32_t video_queue_fill{0};
@@ -58,6 +59,7 @@ struct PlaybackStats {
     bool zero_copy_active{false};
     bool simd_avx2_active{false};
     bool night_mode_enabled{false};
+    bool muted{false};
     bool paused{false};
     bool eof{false};
 };
@@ -110,6 +112,14 @@ public:
     void cycle_audio_track();
     [[nodiscard]] core::Result<void> set_subtitle_track(int32_t track_index);
     void cycle_subtitle_track();
+
+    static constexpr double kMaxVolume = 1.25;
+    // 0 is silent, 1 plays the file as it is, kMaxVolume is the loudest. Equal steps sound equally
+    // large. Kept when another file is opened.
+    void set_volume(double volume) noexcept;
+    [[nodiscard]] double volume() const noexcept { return volume_.load(std::memory_order_acquire); }
+    void set_muted(bool muted) noexcept;
+    [[nodiscard]] bool muted() const noexcept { return muted_.load(std::memory_order_acquire); }
 
     // Real-time SIMD Audio DSP controls (lock-free atomic toggles)
     void set_night_mode(bool enabled) noexcept { dsp_chain_.set_night_mode(enabled); }
@@ -203,6 +213,7 @@ private:
     // Presentation clock. Returns false until it has started for the current seek epoch.
     [[nodiscard]] bool master_clock_ns(int64_t& out_ns) const noexcept;
 
+    void apply_volume() noexcept;
     void drain_video_slots() noexcept;
     void reload_subtitle_track_on_render_thread(int32_t track_index) noexcept;
 
@@ -251,6 +262,8 @@ private:
     std::atomic<int64_t> seek_target_ns_{0};
     std::atomic<uint64_t> seek_epoch_{0};
     std::atomic<double> target_speed_{1.0};
+    std::atomic<double> volume_{1.0};
+    std::atomic<bool> muted_{false};
     std::atomic<uint64_t> audio_clock_epoch_{kNoEpoch}; // Epoch `clock_` currently describes
     std::atomic<bool> audio_starved_{false};
     std::atomic<bool> demux_eof_{false};

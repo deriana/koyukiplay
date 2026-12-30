@@ -20,7 +20,7 @@ This document summarizes the low-level concurrency invariants, memory layouts, s
 5. **OS Real-Time Audio Callback Thread (`src/audio/wasapi_sink.cpp`, `src/dsp/dsp_chain.cpp`):**
    - Driven by native event-driven **WASAPI** (MMCSS `"Pro Audio"`) on Windows or **PipeWire/ALSA** (`miniaudio` fallback) on Linux.
    - Strictly `noexcept`, **zero heap allocations, zero mutexes, zero blocking syscalls**.
-   - Pops PCM from `SpscRingBuffer`, runs `dsp::DspChain` (`NightModeDRC` -> `VoiceClarity` -> `ParametricEQ` -> `TruePeakLimiter`), and advances `MediaClock::advance_samples(frames)`.
+   - Pops PCM from `SpscRingBuffer`, runs `dsp::DspChain` (`NightModeDRC` -> `VoiceClarity` -> `ParametricEQ` -> `Volume` -> `TruePeakLimiter`), and advances `MediaClock::advance_samples(frames)`.
    - Applies each `AudioSegment` exactly when playback reaches its first sample. The clock therefore describes what is audible, not what has been decoded. It is the only thread that writes `MediaClock` during playback.
    - Files without audio use `sync::WallClock` on the render thread instead. Without a usable device, `SilentAudioSink` drives the callback in real time.
 

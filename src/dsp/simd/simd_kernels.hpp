@@ -49,6 +49,12 @@ inline constexpr float kSoftLimitKneeRatio = 0.9f;
 
 // Scalar reference kernels (mandatory baseline for numerical verification — PRD §10.4).
 void apply_gain_scalar(float* samples, size_t count, float gain) noexcept;
+// Multiplies frame i by start + i * step, the same for all of its channels.
+void apply_gain_ramp_scalar(float* interleaved,
+                            size_t frame_count,
+                            size_t channels,
+                            float start,
+                            float step) noexcept;
 void soft_limit_scalar(float* samples, size_t count, float drive, float ceiling) noexcept;
 void parallel_biquad8_stereo_scalar(float* interleaved,
                                     size_t frame_count,
@@ -56,6 +62,12 @@ void parallel_biquad8_stereo_scalar(float* interleaved,
 
 // AVX2 + FMA kernels (compiled with /arch:AVX2 or -mavx2 -mfma in simd_avx2.cpp).
 void apply_gain_avx2(float* samples, size_t count, float gain) noexcept;
+// Vectorized for stereo; other layouts use the scalar kernel.
+void apply_gain_ramp_avx2(float* interleaved,
+                          size_t frame_count,
+                          size_t channels,
+                          float start,
+                          float step) noexcept;
 void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept;
 void parallel_biquad8_stereo_avx2(float* interleaved,
                                   size_t frame_count,
@@ -63,6 +75,12 @@ void parallel_biquad8_stereo_avx2(float* interleaved,
 
 // Runtime-dispatched entry points (select AVX2 when supported, otherwise Scalar).
 void apply_gain(float* samples, size_t count, float gain, SimdBackend backend) noexcept;
+void apply_gain_ramp(float* interleaved,
+                     size_t frame_count,
+                     size_t channels,
+                     float start,
+                     float step,
+                     SimdBackend backend) noexcept;
 void soft_limit(float* samples,
                 size_t count,
                 float drive,

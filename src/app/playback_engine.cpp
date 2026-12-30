@@ -364,6 +364,24 @@ void PlaybackEngine::set_speed(double speed) noexcept {
     wall_clock_.set_speed(clamped, steady_now_ns());
 }
 
+void PlaybackEngine::set_volume(double volume) noexcept {
+    if (std::isfinite(volume)) {
+        volume_.store(std::clamp(volume, 0.0, kMaxVolume), std::memory_order_release);
+        apply_volume();
+    }
+}
+
+void PlaybackEngine::set_muted(bool muted) noexcept {
+    muted_.store(muted, std::memory_order_release);
+    apply_volume();
+}
+
+void PlaybackEngine::apply_volume() noexcept {
+    // Loudness is heard roughly as the cube root of amplitude.
+    const double v = muted() ? 0.0 : volume();
+    dsp_chain_.set_volume_gain(static_cast<float>(v * v * v));
+}
+
 bool PlaybackEngine::next_chapter() noexcept {
     const auto& chapters = media_source_.info().chapters;
     if (chapters.empty()) {
@@ -645,6 +663,8 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     s.duration_ns = media_source_.info().duration_ns;
     s.av_drift_ms = sync_.last_drift_ms();
     s.speed = target_speed_.load(std::memory_order_acquire);
+    s.volume = volume();
+    s.muted = muted();
     s.presented_frames = sync_.presented_frames();
     s.dropped_frames = sync_.dropped_frames();
     s.video_queue_fill = static_cast<uint32_t>(ready_video_slots_.available_read());

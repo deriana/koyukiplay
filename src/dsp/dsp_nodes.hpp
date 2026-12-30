@@ -122,7 +122,27 @@ private:
     simd::ParallelBiquad8State bank_hi_{}; // Bands 8..9 (lanes 2..7 identity)
 };
 
-// 4. True-Peak Soft Limiter clamping output strictly to [-1.0f, +1.0f] with NaN/Inf guard.
+// 4. Playback volume. Changes glide over 10 ms, so neither a slider nor mute clicks.
+class VolumeNode final : public IDspNode {
+public:
+    static constexpr float kMaxGain = 4.0f;
+
+    explicit VolumeNode(simd::SimdBackend backend = simd::SimdBackend::Avx2) noexcept;
+
+    // Linear amplitude; 1 leaves the signal unchanged.
+    void set_gain(float gain) noexcept;
+    void set_backend(simd::SimdBackend backend) noexcept { backend_ = backend; }
+
+    void process(AudioBufferView buffer) noexcept override;
+    void reset() noexcept override;
+
+private:
+    simd::SimdBackend backend_{simd::SimdBackend::Avx2};
+    std::atomic<float> target_gain_{1.0f};
+    float current_gain_{1.0f};
+};
+
+// 5. True-Peak Soft Limiter clamping output strictly to [-1.0f, +1.0f] with NaN/Inf guard.
 class TruePeakLimiterNode final : public IDspNode {
 public:
     explicit TruePeakLimiterNode(simd::SimdBackend backend = simd::SimdBackend::Avx2) noexcept;

@@ -72,6 +72,19 @@ void apply_gain_scalar(float* samples, size_t count, float gain) noexcept {
     }
 }
 
+void apply_gain_ramp_scalar(float* interleaved,
+                            size_t frame_count,
+                            size_t channels,
+                            float start,
+                            float step) noexcept {
+    for (size_t i = 0; i < frame_count; ++i) {
+        const float gain = start + static_cast<float>(i) * step;
+        for (size_t c = 0; c < channels; ++c) {
+            interleaved[i * channels + c] *= gain;
+        }
+    }
+}
+
 void soft_limit_scalar(float* samples, size_t count, float drive, float ceiling) noexcept {
     // Transparent up to the knee; above it the excess goes through the Padé [3/2] tanh
     // x*(27 + x^2) / (27 + 9*x^2), whose unit slope at 0 keeps the curve smooth at the knee.
@@ -130,6 +143,19 @@ void apply_gain(float* samples, size_t count, float gain, SimdBackend backend) n
         apply_gain_avx2(samples, count, gain);
     } else {
         apply_gain_scalar(samples, count, gain);
+    }
+}
+
+void apply_gain_ramp(float* interleaved,
+                     size_t frame_count,
+                     size_t channels,
+                     float start,
+                     float step,
+                     SimdBackend backend) noexcept {
+    if (backend == SimdBackend::Avx2 && avx2_supported()) {
+        apply_gain_ramp_avx2(interleaved, frame_count, channels, start, step);
+    } else {
+        apply_gain_ramp_scalar(interleaved, frame_count, channels, start, step);
     }
 }
 

@@ -43,6 +43,7 @@ TEST_CASE("C-ABI version and null-pointer safety guards", "[phase5][c_api]") {
     REQUIRE(koyuki_engine_set_audio_track(nullptr, 0) != 0);
     REQUIRE(koyuki_engine_set_sub_track(nullptr, 0) != 0);
     koyuki_engine_set_night_mode(nullptr, 1);
+    koyuki_engine_set_volume(nullptr, 0.5);
     koyuki_engine_set_shader_mode(nullptr, KOYUKI_SHADER_CAS);
 
     KoyukiStats stats{};
@@ -144,6 +145,7 @@ TEST_CASE("C-ABI full lifecycle create -> open -> play -> seek -> tracks -> stat
         REQUIRE(koyuki_engine_open_file(engine, path_str.c_str()) == 0);
 
         koyuki_engine_set_night_mode(engine, 1);
+        koyuki_engine_set_volume(engine, 0.8);
         koyuki_engine_set_shader_mode(engine, KOYUKI_SHADER_ANIME_UPSCALE);
         koyuki_engine_play(engine);
 

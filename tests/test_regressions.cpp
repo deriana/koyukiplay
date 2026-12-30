@@ -439,3 +439,36 @@ TEST_CASE("The renderer recovers after a frame it cannot use", "[regression][gpu
     }
     REQUIRE(renderer.telemetry().validation_errors == 0);
 }
+
+TEST_CASE("Volume and mute scale what is heard and survive opening a file", "[engine][volume]") {
+    REQUIRE_MEDIA("sync.mkv");
+    Player player("sync.mkv");
+    player.engine.seek_ns(5 * kNsPerSec); // The ramp is worth 0.25 here.
+    REQUIRE(player.wait_for_picture(5 * kNsPerSec - 20 * kNsPerMs) >= 0);
+
+    const auto level = [&] {
+        for (int i = 0; i < 20; ++i) {
+            (void)player.play_block();
+            (void)player.engine.poll_video_frame();
+        }
+        return static_cast<double>(player.play_block()[0]) * kRampSeconds /
+               player.position();
+    };
+    REQUIRE(level() == Catch::Approx(1.0).margin(0.03));
+    player.engine.set_volume(0.5);
+    REQUIRE(level() == Catch::Approx(0.125).margin(0.01));
+    player.engine.set_volume(9.0);
+    REQUIRE(player.engine.volume() == PlaybackEngine::kMaxVolume);
+    player.engine.set_volume(0.5);
+    player.engine.set_muted(true);
+    REQUIRE(level() == 0.0);
+    player.engine.set_muted(false);
+
+    PlaybackOptions options{};
+    options.enable_hw_decode = false;
+    REQUIRE(player.engine.open(media("sync.mkv"), options).is_ok());
+    REQUIRE(player.engine.stats().volume == 0.5);
+    player.engine.seek_ns(5 * kNsPerSec);
+    REQUIRE(player.wait_for_picture(5 * kNsPerSec - 20 * kNsPerMs) >= 0);
+    REQUIRE(level() == Catch::Approx(0.125).margin(0.01));
+}

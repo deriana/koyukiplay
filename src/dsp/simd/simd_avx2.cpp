@@ -41,6 +41,31 @@ void apply_gain_avx2(float* samples, size_t count, float gain) noexcept {
     }
 }
 
+void apply_gain_ramp_avx2(float* interleaved,
+                          size_t frame_count,
+                          size_t channels,
+                          float start,
+                          float step) noexcept {
+    size_t i = 0;
+    if (channels == 2) {
+        const __m256 v_start = _mm256_set1_ps(start);
+        const __m256 v_step = _mm256_set1_ps(step);
+        const __m256 v_four = _mm256_set1_ps(4.0f);
+        __m256 index = _mm256_setr_ps(0.0f, 0.0f, 1.0f, 1.0f, 2.0f, 2.0f, 3.0f, 3.0f);
+        for (; i + 4 <= frame_count; i += 4) {
+            const __m256 gain = _mm256_fmadd_ps(index, v_step, v_start);
+            const __m256 x = _mm256_loadu_ps(interleaved + i * 2);
+            _mm256_storeu_ps(interleaved + i * 2, _mm256_mul_ps(x, gain));
+            index = _mm256_add_ps(index, v_four);
+        }
+    }
+    apply_gain_ramp_scalar(interleaved + i * channels,
+                           frame_count - i,
+                           channels,
+                           start + static_cast<float>(i) * step,
+                           step);
+}
+
 void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept {
     const float ceil_clamped = std::clamp(ceiling, 0.01f, 1.0f);
     const float knee = ceil_clamped * kSoftLimitKneeRatio;
@@ -133,6 +158,14 @@ void parallel_biquad8_stereo_avx2(float* interleaved,
 
 void apply_gain_avx2(float* samples, size_t count, float gain) noexcept {
     apply_gain_scalar(samples, count, gain);
+}
+
+void apply_gain_ramp_avx2(float* interleaved,
+                          size_t frame_count,
+                          size_t channels,
+                          float start,
+                          float step) noexcept {
+    apply_gain_ramp_scalar(interleaved, frame_count, channels, start, step);
 }
 
 void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept {

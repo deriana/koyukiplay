@@ -72,6 +72,7 @@ extern "C" {
     pub fn koyuki_engine_seek_ns(engine: *mut KoyukiEngine, target_ns: i64) -> i32;
     pub fn koyuki_engine_set_audio_track(engine: *mut KoyukiEngine, track_index: i32) -> i32;
     pub fn koyuki_engine_set_sub_track(engine: *mut KoyukiEngine, track_index: i32) -> i32;
+    pub fn koyuki_engine_set_volume(engine: *mut KoyukiEngine, volume: f64);
     pub fn koyuki_engine_set_night_mode(engine: *mut KoyukiEngine, enabled: u8);
     pub fn koyuki_engine_set_shader_mode(engine: *mut KoyukiEngine, mode: KoyukiShaderMode);
     pub fn koyuki_engine_poll_video_frame(

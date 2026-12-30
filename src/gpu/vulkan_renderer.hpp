@@ -27,10 +27,30 @@ struct VulkanInitConfig {
     };
 };
 
+enum class ShaderMode : uint8_t {
+    Off = 0,
+    Cas = 1,
+    AnimeUpscale = 2,
+};
+
+[[nodiscard]] constexpr std::string_view shader_mode_name(ShaderMode mode) noexcept {
+    switch (mode) {
+        case ShaderMode::Off:
+            return "Off";
+        case ShaderMode::Cas:
+            return "CAS";
+        case ShaderMode::AnimeUpscale:
+            return "Anime Upscale";
+    }
+    return "Off";
+}
+
 struct GpuTelemetry {
     std::string adapter_name{};
     double yuv_pass_ms{0.0};
+    double upscale_pass_ms{0.0};
     uint64_t validation_errors{0};
+    ShaderMode shader_mode{ShaderMode::Off};
     bool validation_enabled{false};
     bool d3d11_interop_supported{false};
 };
@@ -59,10 +79,13 @@ public:
     void shutdown_imgui() noexcept;
 
     void notify_resize(uint32_t width, uint32_t height) noexcept;
+    void set_shader_mode(ShaderMode mode) noexcept;
+    void cycle_shader_mode() noexcept;
+    [[nodiscard]] ShaderMode shader_mode() const noexcept;
 
-    // Uploads `frame` (if non-null) via yuv_to_rgb.comp, blends optional GPU subtitle overlay
-    // (`subtitle_blend.frag`), presents with optional temporal interpolation (`blend_alpha`),
-    // and invokes optional Dear ImGui overlay recording inside the dynamic rendering pass.
+    // Uploads `frame` (if non-null) via yuv_to_rgb.comp, runs optional anime_upscale.comp,
+    // blends optional GPU subtitle overlay (`subtitle_blend.frag`), presents with optional
+    // temporal interpolation (`blend_alpha`), and invokes optional Dear ImGui overlay recording.
     [[nodiscard]] core::Result<void> render_frame(
         const decode::VideoFrame* frame,
         const sub::SubtitleOverlay* subtitle = nullptr,
@@ -72,6 +95,13 @@ public:
 
     // Executes yuv_to_rgb.comp on a frame in headless mode (no swapchain) for automated verification.
     [[nodiscard]] core::Result<void> run_headless_convert(const decode::VideoFrame& frame);
+
+    // Executes yuv_to_rgb.comp + anime_upscale.comp to (out_w, out_h) in headless mode and updates
+    // telemetry().upscale_pass_ms via Vulkan GPU timestamp queries.
+    [[nodiscard]] core::Result<void> run_headless_upscale(const decode::VideoFrame& frame,
+                                                          uint32_t out_w,
+                                                          uint32_t out_h,
+                                                          ShaderMode mode);
 
     [[nodiscard]] bool is_initialized() const noexcept;
     [[nodiscard]] bool d3d11_interop_supported() const noexcept;

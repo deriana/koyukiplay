@@ -31,6 +31,7 @@
 #endif
 #endif
 
+#include "anime_upscale_comp_spv.hpp"
 #include "present_frag_spv.hpp"
 #include "present_vert_spv.hpp"
 #include "subtitle_blend_frag_spv.hpp"
@@ -57,6 +58,17 @@ struct YuvPushConstants {
     uint32_t color_range{0};
     float hdr_peak_nits{203.0f};
     float pad{0.0f};
+};
+
+struct UpscalePushConstants {
+    uint32_t src_width{0};
+    uint32_t src_height{0};
+    uint32_t dst_width{0};
+    uint32_t dst_height{0};
+    uint32_t mode{1};
+    float sharpness{0.65f};
+    float pad0{0.0f};
+    float pad1{0.0f};
 };
 
 struct PresentPushConstants {
@@ -230,6 +242,9 @@ struct VulkanRenderer::Impl {
     float timestamp_period_ns{1.0f};
     std::atomic<uint64_t> validation_errors{0};
     double last_yuv_pass_ms{0.0};
+    double last_upscale_pass_ms{0.0};
+    ShaderMode shader_mode{ShaderMode::Off};
+    bool upscale_ran_last_frame{false};
 
     VkInstance instance{VK_NULL_HANDLE};
     VkDebugUtilsMessengerEXT debug_messenger{VK_NULL_HANDLE};
@@ -258,8 +273,15 @@ struct VulkanRenderer::Impl {
     VkDescriptorSetLayout compute_set_layout{VK_NULL_HANDLE};
     VkPipelineLayout compute_pipe_layout{VK_NULL_HANDLE};
     VkPipeline compute_pipeline{VK_NULL_HANDLE};
+
+    // Upscale/sharpening compute pipeline (anime_upscale.comp)
+    VkDescriptorSetLayout upscale_set_layout{VK_NULL_HANDLE};
+    VkPipelineLayout upscale_pipe_layout{VK_NULL_HANDLE};
+    VkPipeline upscale_pipeline{VK_NULL_HANDLE};
+
     VkDescriptorPool descriptor_pool{VK_NULL_HANDLE};
     std::array<VkDescriptorSet, kFramesInFlight> compute_sets{};
+    std::array<VkDescriptorSet, kFramesInFlight> upscale_sets{};
     std::array<VkDescriptorSet, kFramesInFlight> present_sets{};
 
     // Graphics present pipeline (present.vert / present.frag, Vulkan 1.3 dynamic rendering)
@@ -284,8 +306,11 @@ struct VulkanRenderer::Impl {
     std::array<AllocatedImage, 3> plane_images{};
     AllocatedImage dummy_plane{}; // 1x1 fallback bound to unused plane 2 in NV12/P010 mode
     std::array<AllocatedImage, 2> rgba_outputs{};
+    std::array<AllocatedImage, 2> upscaled_outputs{};
     uint32_t curr_rgba_idx{0};
     bool has_prev_frame{false};
+    bool has_upscaled_curr{false};
+    bool has_upscaled_prev{false};
     decode::PixelFormat active_upload_fmt{decode::PixelFormat::YUV420P8};
     uint32_t video_width{0};
     uint32_t video_height{0};
@@ -827,6 +852,61 @@ struct VulkanRenderer::Impl {
             return vk_error(res, "vkCreateComputePipelines failed");
         }
 
+        // 2b. Anime Upscale / CAS compute pipeline (anime_upscale.comp)
+        std::array<VkDescriptorSetLayoutBinding, 2> up_bindings{};
+        up_bindings[0].binding = 0;
+        up_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        up_bindings[0].descriptorCount = 1;
+        up_bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        up_bindings[1].binding = 1;
+        up_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        up_bindings[1].descriptorCount = 1;
+        up_bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorSetLayoutCreateInfo up_set_info{};
+        up_set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        up_set_info.bindingCount = static_cast<uint32_t>(up_bindings.size());
+        up_set_info.pBindings = up_bindings.data();
+        res = vkCreateDescriptorSetLayout(device, &up_set_info, nullptr, &upscale_set_layout);
+        if (res != VK_SUCCESS) {
+            return vk_error(res, "vkCreateDescriptorSetLayout(upscale) failed");
+        }
+
+        VkPushConstantRange up_pc{};
+        up_pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        up_pc.size = sizeof(UpscalePushConstants);
+
+        VkPipelineLayoutCreateInfo up_pl_info{};
+        up_pl_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        up_pl_info.setLayoutCount = 1;
+        up_pl_info.pSetLayouts = &upscale_set_layout;
+        up_pl_info.pushConstantRangeCount = 1;
+        up_pl_info.pPushConstantRanges = &up_pc;
+        res = vkCreatePipelineLayout(device, &up_pl_info, nullptr, &upscale_pipe_layout);
+        if (res != VK_SUCCESS) {
+            return vk_error(res, "vkCreatePipelineLayout(upscale) failed");
+        }
+
+        auto up_mod_res = create_shader_module(shaders::anime_upscale_comp_spv.data(),
+                                               shaders::anime_upscale_comp_spv.size());
+        if (up_mod_res.is_err()) {
+            return up_mod_res.error();
+        }
+        VkShaderModule up_mod = up_mod_res.value();
+
+        VkComputePipelineCreateInfo up_ci{};
+        up_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        up_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        up_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        up_ci.stage.module = up_mod;
+        up_ci.stage.pName = "main";
+        up_ci.layout = upscale_pipe_layout;
+        res = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &up_ci, nullptr, &upscale_pipeline);
+        vkDestroyShaderModule(device, up_mod, nullptr);
+        if (res != VK_SUCCESS) {
+            return vk_error(res, "vkCreateComputePipelines(upscale) failed");
+        }
+
         // 3. Graphics present & GPU subtitle blend pipelines (only needed with a swapchain)
         if (!headless) {
             std::array<VkDescriptorSetLayoutBinding, 2> pres_bindings{};
@@ -1011,13 +1091,13 @@ struct VulkanRenderer::Impl {
         // 4. Descriptor pool + per-frame descriptor sets
         std::array<VkDescriptorPoolSize, 2> pool_sizes{};
         pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        pool_sizes[0].descriptorCount = kFramesInFlight * 8;
+        pool_sizes[0].descriptorCount = kFramesInFlight * 10;
         pool_sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        pool_sizes[1].descriptorCount = kFramesInFlight;
+        pool_sizes[1].descriptorCount = kFramesInFlight * 2;
 
         VkDescriptorPoolCreateInfo dp_info{};
         dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dp_info.maxSets = kFramesInFlight * 3;
+        dp_info.maxSets = kFramesInFlight * 4;
         dp_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
         dp_info.pPoolSizes = pool_sizes.data();
         res = vkCreateDescriptorPool(device, &dp_info, nullptr, &descriptor_pool);
@@ -1035,6 +1115,18 @@ struct VulkanRenderer::Impl {
         res = vkAllocateDescriptorSets(device, &alloc_comp, compute_sets.data());
         if (res != VK_SUCCESS) {
             return vk_error(res, "vkAllocateDescriptorSets(compute) failed");
+        }
+
+        std::array<VkDescriptorSetLayout, kFramesInFlight> up_layouts{};
+        up_layouts.fill(upscale_set_layout);
+        VkDescriptorSetAllocateInfo alloc_up{};
+        alloc_up.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        alloc_up.descriptorPool = descriptor_pool;
+        alloc_up.descriptorSetCount = kFramesInFlight;
+        alloc_up.pSetLayouts = up_layouts.data();
+        res = vkAllocateDescriptorSets(device, &alloc_up, upscale_sets.data());
+        if (res != VK_SUCCESS) {
+            return vk_error(res, "vkAllocateDescriptorSets(upscale) failed");
         }
 
         if (!headless) {
@@ -1231,8 +1323,8 @@ struct VulkanRenderer::Impl {
                              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
         if (timestamps_supported) {
-            vkCmdResetQueryPool(cmd, timestamp_pool, fi * 2, 2);
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 2);
+            vkCmdResetQueryPool(cmd, timestamp_pool, fi * 4, 4);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 4);
         }
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipeline);
@@ -1254,7 +1346,7 @@ struct VulkanRenderer::Impl {
 
         if (timestamps_supported) {
             vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 2 + 1);
+                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 4 + 1);
         }
 
         cmd_transition_image(cmd,
@@ -1263,10 +1355,120 @@ struct VulkanRenderer::Impl {
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         dst_rgba.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         has_frame = true;
+        return core::Result<void>::ok();
+    }
+
+    // Dispatches anime_upscale.comp (CAS or Anime4K-style restore/upscale) onto upscaled_outputs.
+    [[nodiscard]] core::Result<void> record_upscale_compute(VkCommandBuffer cmd,
+                                                            uint32_t fi,
+                                                            uint32_t dst_w,
+                                                            uint32_t dst_h,
+                                                            ShaderMode mode) {
+        if (mode == ShaderMode::Off || !has_frame || dst_w == 0 || dst_h == 0) {
+            has_upscaled_curr = false;
+            upscale_ran_last_frame = false;
+            return core::Result<void>::ok();
+        }
+
+        if (upscaled_outputs[0].width != dst_w || upscaled_outputs[0].height != dst_h) {
+            vkDeviceWaitIdle(device);
+            for (auto& img : upscaled_outputs) {
+                auto r = create_image_2d(img,
+                                         dst_w,
+                                         dst_h,
+                                         VK_FORMAT_R16G16B16A16_SFLOAT,
+                                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                if (r.is_err()) {
+                    return r.error();
+                }
+            }
+            has_upscaled_prev = false;
+        }
+
+        const AllocatedImage& src_img = rgba_outputs[curr_rgba_idx];
+        AllocatedImage& dst_img = upscaled_outputs[curr_rgba_idx];
+
+        std::array<VkDescriptorImageInfo, 2> infos{};
+        infos[0] = {linear_sampler, src_img.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        infos[1] = {VK_NULL_HANDLE, dst_img.view, VK_IMAGE_LAYOUT_GENERAL};
+
+        std::array<VkWriteDescriptorSet, 2> writes{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = upscale_sets[fi];
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo = &infos[0];
+
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = upscale_sets[fi];
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[1].pImageInfo = &infos[1];
+        vkUpdateDescriptorSets(
+            device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+
+        cmd_transition_image(cmd,
+                             dst_img.image,
+                             dst_img.layout,
+                             VK_IMAGE_LAYOUT_GENERAL,
+                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
+        if (timestamps_supported) {
+            vkCmdWriteTimestamp2(
+                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 4 + 2);
+        }
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, upscale_pipeline);
+        vkCmdBindDescriptorSets(cmd,
+                                VK_PIPELINE_BIND_POINT_COMPUTE,
+                                upscale_pipe_layout,
+                                0,
+                                1,
+                                &upscale_sets[fi],
+                                0,
+                                nullptr);
+
+        UpscalePushConstants upc{};
+        upc.src_width = video_width;
+        upc.src_height = video_height;
+        upc.dst_width = dst_w;
+        upc.dst_height = dst_h;
+        upc.mode = static_cast<uint32_t>(mode);
+        upc.sharpness = 0.65f;
+
+        vkCmdPushConstants(
+            cmd, upscale_pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(upc), &upc);
+        vkCmdDispatch(cmd, (dst_w + 15u) / 16u, (dst_h + 15u) / 16u, 1u);
+
+        if (timestamps_supported) {
+            vkCmdWriteTimestamp2(
+                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, timestamp_pool, fi * 4 + 3);
+        }
+
+        cmd_transition_image(cmd,
+                             dst_img.image,
+                             VK_IMAGE_LAYOUT_GENERAL,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        dst_img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (has_upscaled_curr) {
+            has_upscaled_prev = true;
+        }
+        has_upscaled_curr = true;
+        upscale_ran_last_frame = true;
         return core::Result<void>::ok();
     }
 
@@ -1593,7 +1795,7 @@ core::Result<void> VulkanRenderer::initialize(const VulkanInitConfig& config) {
         VkQueryPoolCreateInfo qp_ci{};
         qp_ci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qp_ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qp_ci.queryCount = kFramesInFlight * 2;
+        qp_ci.queryCount = kFramesInFlight * 4;
         if (vkCreateQueryPool(impl->device, &qp_ci, nullptr, &impl->timestamp_pool) != VK_SUCCESS) {
             impl->timestamps_supported = false;
         }
@@ -1670,6 +1872,9 @@ void VulkanRenderer::shutdown() noexcept {
         for (auto& r : impl_->rgba_outputs) {
             r.destroy(impl_->device);
         }
+        for (auto& u : impl_->upscaled_outputs) {
+            u.destroy(impl_->device);
+        }
         impl_->subtitle_image.destroy(impl_->device);
         impl_->subtitle_staging.destroy(impl_->device);
 
@@ -1707,6 +1912,15 @@ void VulkanRenderer::shutdown() noexcept {
         }
         if (impl_->present_set_layout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(impl_->device, impl_->present_set_layout, nullptr);
+        }
+        if (impl_->upscale_pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(impl_->device, impl_->upscale_pipeline, nullptr);
+        }
+        if (impl_->upscale_pipe_layout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(impl_->device, impl_->upscale_pipe_layout, nullptr);
+        }
+        if (impl_->upscale_set_layout != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(impl_->device, impl_->upscale_set_layout, nullptr);
         }
         if (impl_->compute_pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(impl_->device, impl_->compute_pipeline, nullptr);
@@ -1841,6 +2055,29 @@ void VulkanRenderer::notify_resize(uint32_t /*width*/, uint32_t /*height*/) noex
     }
 }
 
+void VulkanRenderer::set_shader_mode(ShaderMode mode) noexcept {
+    if (impl_) {
+        impl_->shader_mode = mode;
+        if (mode == ShaderMode::Off) {
+            impl_->has_upscaled_curr = false;
+            impl_->has_upscaled_prev = false;
+            impl_->last_upscale_pass_ms = 0.0;
+        }
+    }
+}
+
+void VulkanRenderer::cycle_shader_mode() noexcept {
+    if (!impl_) {
+        return;
+    }
+    const auto next = static_cast<ShaderMode>((static_cast<uint8_t>(impl_->shader_mode) + 1u) % 3u);
+    set_shader_mode(next);
+}
+
+ShaderMode VulkanRenderer::shader_mode() const noexcept {
+    return impl_ ? impl_->shader_mode : ShaderMode::Off;
+}
+
 core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
                                                 const sub::SubtitleOverlay* subtitle,
                                                 float temporal_blend_alpha,
@@ -1865,21 +2102,32 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
 
     vkWaitForFences(impl_->device, 1, &fs.in_flight, VK_TRUE, UINT64_MAX);
 
-    // Read completed GPU timestamp query from previous use of this frame slot.
+    // Read completed GPU timestamp queries from previous use of this frame slot.
     if (impl_->timestamps_supported && impl_->has_frame) {
-        uint64_t ts[2]{0, 0};
+        uint64_t ts[4]{0, 0, 0, 0};
+        const uint32_t q_count = impl_->upscale_ran_last_frame ? 4u : 2u;
         if (vkGetQueryPoolResults(impl_->device,
                                   impl_->timestamp_pool,
-                                  fi * 2,
-                                  2,
-                                  sizeof(ts),
+                                  fi * 4,
+                                  q_count,
+                                  q_count * sizeof(uint64_t),
                                   ts,
                                   sizeof(uint64_t),
-                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            ts[1] >= ts[0]) {
-            const double delta_ns =
-                static_cast<double>(ts[1] - ts[0]) * static_cast<double>(impl_->timestamp_period_ns);
-            impl_->last_yuv_pass_ms = delta_ns / 1'000'000.0;
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            if (ts[1] >= ts[0]) {
+                impl_->last_yuv_pass_ms =
+                    (static_cast<double>(ts[1] - ts[0]) *
+                     static_cast<double>(impl_->timestamp_period_ns)) /
+                    1'000'000.0;
+            }
+            if (q_count == 4u && ts[3] >= ts[2]) {
+                impl_->last_upscale_pass_ms =
+                    (static_cast<double>(ts[3] - ts[2]) *
+                     static_cast<double>(impl_->timestamp_period_ns)) /
+                    1'000'000.0;
+            } else if (impl_->shader_mode == ShaderMode::Off) {
+                impl_->last_upscale_pass_ms = 0.0;
+            }
         }
     }
 
@@ -1907,6 +2155,23 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
         if (comp_res.is_err()) {
             vkEndCommandBuffer(fs.cmd);
             return comp_res.error();
+        }
+        if (impl_->shader_mode != ShaderMode::Off) {
+            const uint32_t up_w =
+                impl_->shader_mode == ShaderMode::AnimeUpscale
+                    ? std::max(impl_->video_width, impl_->swapchain_extent.width)
+                    : impl_->video_width;
+            const uint32_t up_h =
+                impl_->shader_mode == ShaderMode::AnimeUpscale
+                    ? std::max(impl_->video_height, impl_->swapchain_extent.height)
+                    : impl_->video_height;
+            auto up_res = impl_->record_upscale_compute(fs.cmd, fi, up_w, up_h, impl_->shader_mode);
+            if (up_res.is_err()) {
+                vkEndCommandBuffer(fs.cmd);
+                return up_res.error();
+            }
+        } else {
+            impl_->upscale_ran_last_frame = false;
         }
     }
 
@@ -1956,9 +2221,17 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     VkRect2D scissor{{0, 0}, impl_->swapchain_extent};
     vkCmdSetScissor(fs.cmd, 0, 1, &scissor);
 
-    const AllocatedImage& curr_rgba = impl_->rgba_outputs[impl_->curr_rgba_idx];
+    const bool use_upscaled =
+        (impl_->shader_mode != ShaderMode::Off) && impl_->has_upscaled_curr &&
+        (impl_->upscaled_outputs[impl_->curr_rgba_idx].view != VK_NULL_HANDLE);
+    const AllocatedImage& curr_rgba = use_upscaled
+                                          ? impl_->upscaled_outputs[impl_->curr_rgba_idx]
+                                          : impl_->rgba_outputs[impl_->curr_rgba_idx];
+    const bool prev_available = use_upscaled ? impl_->has_upscaled_prev : impl_->has_prev_frame;
     const AllocatedImage& prev_rgba =
-        impl_->has_prev_frame ? impl_->rgba_outputs[1u - impl_->curr_rgba_idx] : curr_rgba;
+        prev_available ? (use_upscaled ? impl_->upscaled_outputs[1u - impl_->curr_rgba_idx]
+                                       : impl_->rgba_outputs[1u - impl_->curr_rgba_idx])
+                       : curr_rgba;
 
     if (impl_->has_frame && curr_rgba.view != VK_NULL_HANDLE) {
         std::array<VkDescriptorImageInfo, 2> pres_imgs{};
@@ -2147,6 +2420,78 @@ core::Result<void> VulkanRenderer::run_headless_convert(const decode::VideoFrame
     return core::Result<void>::ok();
 }
 
+core::Result<void> VulkanRenderer::run_headless_upscale(const decode::VideoFrame& frame,
+                                                        uint32_t out_w,
+                                                        uint32_t out_h,
+                                                        ShaderMode mode) {
+    if (!impl_ || !impl_->initialized) {
+        return core::Error{core::ErrorCode::NotInitialized, "VulkanRenderer not initialized"};
+    }
+
+    impl_->shader_mode = mode;
+    FrameSync& fs = impl_->frames[0];
+    vkWaitForFences(impl_->device, 1, &fs.in_flight, VK_TRUE, UINT64_MAX);
+    vkResetFences(impl_->device, 1, &fs.in_flight);
+    vkResetCommandBuffer(fs.cmd, 0);
+
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(fs.cmd, &begin_info);
+
+    auto comp_res = impl_->record_yuv_compute(fs.cmd, fs, 0, frame);
+    if (comp_res.is_err()) {
+        vkEndCommandBuffer(fs.cmd);
+        return comp_res.error();
+    }
+
+    auto up_res = impl_->record_upscale_compute(fs.cmd, 0, out_w, out_h, mode);
+    if (up_res.is_err()) {
+        vkEndCommandBuffer(fs.cmd);
+        return up_res.error();
+    }
+
+    vkEndCommandBuffer(fs.cmd);
+
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &fs.cmd;
+
+    VkResult res = vkQueueSubmit(impl_->queue, 1, &submit, fs.in_flight);
+    if (res != VK_SUCCESS) {
+        return vk_error(res, "vkQueueSubmit(headless_upscale) failed");
+    }
+    vkWaitForFences(impl_->device, 1, &fs.in_flight, VK_TRUE, UINT64_MAX);
+
+    if (impl_->timestamps_supported) {
+        uint64_t ts[4]{0, 0, 0, 0};
+        if (vkGetQueryPoolResults(impl_->device,
+                                  impl_->timestamp_pool,
+                                  0,
+                                  4,
+                                  sizeof(ts),
+                                  ts,
+                                  sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            if (ts[1] >= ts[0]) {
+                impl_->last_yuv_pass_ms =
+                    (static_cast<double>(ts[1] - ts[0]) *
+                     static_cast<double>(impl_->timestamp_period_ns)) /
+                    1'000'000.0;
+            }
+            if (ts[3] >= ts[2]) {
+                impl_->last_upscale_pass_ms =
+                    (static_cast<double>(ts[3] - ts[2]) *
+                     static_cast<double>(impl_->timestamp_period_ns)) /
+                    1'000'000.0;
+            }
+        }
+    }
+
+    return core::Result<void>::ok();
+}
+
 bool VulkanRenderer::is_initialized() const noexcept {
     return impl_ && impl_->initialized;
 }
@@ -2170,6 +2515,8 @@ GpuTelemetry VulkanRenderer::telemetry() const {
     }
     t.adapter_name = impl_->adapter_name;
     t.yuv_pass_ms = impl_->last_yuv_pass_ms;
+    t.upscale_pass_ms = impl_->last_upscale_pass_ms;
+    t.shader_mode = impl_->shader_mode;
     t.validation_errors = impl_->validation_errors.load(std::memory_order_acquire);
     t.validation_enabled = impl_->validation_enabled;
     t.d3d11_interop_supported = impl_->d3d11_interop_supported;

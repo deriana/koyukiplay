@@ -779,3 +779,15 @@ TEST_CASE("The settings window changes settings and keys", "[ui]") {
     REQUIRE(folder.settings().find("key.open_file=Space\n") != std::string::npos);
     REQUIRE(folder.settings().find("key.play_pause=\n") != std::string::npos);
 }
+
+TEST_CASE("The statistics show what the interface costs", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    ui.key(SDLK_I);
+    ui.key(SDLK_L);
+    ui.key(SDLK_P, SDL_KMOD_LCTRL);
+    ui.frames(120);
+    (void)ui.shot("37_statistics");
+}

@@ -35,31 +35,27 @@ struct MiniaudioSink::Impl {
     AudioRenderCallback callback{nullptr};
     void* user_data{nullptr};
     uint32_t channels{2};
-};
 
-namespace {
-
-// OS real-time audio callback: zero allocation, zero locks.
-void miniaudio_data_callback(ma_device* device,
-                             void* output,
-                             const void* /*input*/,
-                             ma_uint32 frame_count) noexcept {
-    auto* impl = static_cast<MiniaudioSink::Impl*>(device->pUserData);
-    auto* out_f32 = static_cast<float*>(output);
-    if (impl != nullptr && impl->callback != nullptr) {
-        impl->callback(out_f32,
-                       static_cast<size_t>(frame_count),
-                       impl->channels,
-                       impl->user_data);
-    } else if (out_f32 != nullptr && impl != nullptr) {
-        std::memset(out_f32,
-                    0,
-                    static_cast<size_t>(frame_count) * static_cast<size_t>(impl->channels) *
-                        sizeof(float));
+    // OS real-time audio callback: zero allocation, zero locks.
+    static void data_callback(ma_device* dev,
+                              void* output,
+                              const void* /*input*/,
+                              ma_uint32 frame_count) noexcept {
+        auto* self = static_cast<Impl*>(dev->pUserData);
+        auto* out_f32 = static_cast<float*>(output);
+        if (self != nullptr && self->callback != nullptr) {
+            self->callback(out_f32,
+                           static_cast<size_t>(frame_count),
+                           self->channels,
+                           self->user_data);
+        } else if (out_f32 != nullptr && self != nullptr) {
+            std::memset(out_f32,
+                        0,
+                        static_cast<size_t>(frame_count) * static_cast<size_t>(self->channels) *
+                            sizeof(float));
+        }
     }
-}
-
-} // namespace
+};
 
 MiniaudioSink::MiniaudioSink() noexcept = default;
 
@@ -87,7 +83,7 @@ core::Result<void> MiniaudioSink::open(AudioSpec spec,
     config.sampleRate = spec.sample_rate;
     config.periodSizeInFrames = spec.period_frames;
     config.periods = 2;
-    config.dataCallback = &miniaudio_data_callback;
+    config.dataCallback = &Impl::data_callback;
     config.pUserData = impl.get();
 
     const ma_result res = ma_device_init(nullptr, &config, &impl->device);

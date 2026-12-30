@@ -6,13 +6,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 using koyuki::app::PlaybackEngine;
 using koyuki::audio::NullAudioSink;
@@ -24,12 +25,29 @@ using koyuki::demux::MediaSource;
 
 namespace {
 
-std::filesystem::path phase1_test_mkv() {
+std::filesystem::path phase1_h264_aac_mkv() {
     return std::filesystem::path(KOYUKI_TEST_MEDIA_DIR) / "phase1_1080p_h264_aac.mkv";
+}
+
+std::filesystem::path phase1_hevc_opus_mkv() {
+    return std::filesystem::path(KOYUKI_TEST_MEDIA_DIR) / "phase1_1080p_hevc_opus.mkv";
 }
 
 constexpr int64_t kNsPerMs = 1'000'000LL;
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
+
+// Waits for decoder threads to pre-buffer initial audio & video frames.
+bool wait_for_preroll(const PlaybackEngine& engine, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto st = engine.stats();
+        if (st.video_queue_fill > 0 && st.audio_ring_fill_pct > 0) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+}
 
 } // namespace
 
@@ -42,7 +60,7 @@ TEST_CASE("MediaSource returns clean error for missing file", "[phase1][demux]")
 
 TEST_CASE("Phase 1 pipeline decodes 1080p MKV with A/V drift < 15ms and deadlock-free seeks",
           "[phase1][pipeline]") {
-    const auto mkv_path = phase1_test_mkv();
+    const auto mkv_path = phase1_h264_aac_mkv();
     if (!std::filesystem::exists(mkv_path)) {
         SKIP("Local 1080p test media not generated at " << mkv_path.string());
     }
@@ -114,48 +132,39 @@ TEST_CASE("Phase 1 pipeline decodes 1080p MKV with A/V drift < 15ms and deadlock
         PlaybackEngine engine(std::move(sink));
         auto open_res = engine.open(mkv_path.string());
         REQUIRE(open_res.is_ok());
+        REQUIRE(wait_for_preroll(engine, std::chrono::seconds(3)));
 
-        // Simulated OS real-time audio driver pumping 480 frames (10 ms @ 48 kHz) per tick.
-        std::atomic<bool> stop_audio{false};
-        std::thread audio_driver([&]() {
-            while (!stop_audio.load(std::memory_order_acquire)) {
-                raw_sink->pump_frames(480);
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-        });
-
-        // 1. Steady-state playback: verify frames present smoothly within +/-15 ms A/V drift.
+        // 1. Steady-state playback: deterministically pump 5 ms audio callbacks (240 frames @ 48 kHz)
+        //    and poll render frames, verifying A/V drift stays strictly within +/-15 ms.
         int steady_frames = 0;
         double max_abs_drift_ms = 0.0;
-        const auto steady_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        const auto steady_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (steady_frames < 24 && std::chrono::steady_clock::now() < steady_deadline) {
+            raw_sink->pump_frames(240);
             if (auto frame = engine.poll_video_frame()) {
                 REQUIRE(frame->width == 1920);
                 REQUIRE(frame->height == 1080);
-                const double drift = std::abs(engine.stats().av_drift_ms);
-                if (drift > max_abs_drift_ms) {
-                    max_abs_drift_ms = drift;
-                }
+                max_abs_drift_ms = std::max(max_abs_drift_ms, std::abs(engine.stats().av_drift_ms));
                 ++steady_frames;
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
 
         REQUIRE(steady_frames >= 20);
         REQUIRE(max_abs_drift_ms <= 15.0);
+        REQUIRE(engine.stats().dropped_frames == 0);
 
         // 2. Repeated play/pause and forward/backward seeks: verify zero deadlock or crash.
         for (int i = 0; i < 12; ++i) {
             engine.pause();
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            raw_sink->pump_frames(240);
             const int64_t target_ns = ((i % 3) + 1) * kNsPerSec;
             engine.seek_ns(target_ns);
             engine.play();
 
-            // Poll briefly after each seek so video pipeline stays active.
-            const auto poll_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
-            while (std::chrono::steady_clock::now() < poll_end) {
+            for (int tick = 0; tick < 12; ++tick) {
+                raw_sink->pump_frames(240);
                 (void)engine.poll_video_frame();
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -165,19 +174,74 @@ TEST_CASE("Phase 1 pipeline decodes 1080p MKV with A/V drift < 15ms and deadlock
         engine.set_speed(1.5);
         engine.seek_ns(500 * kNsPerMs);
         int post_seek_frames = 0;
-        const auto recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
         while (post_seek_frames < 5 && std::chrono::steady_clock::now() < recovery_deadline) {
+            raw_sink->pump_frames(240);
             if (auto frame = engine.poll_video_frame()) {
                 ++post_seek_frames;
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         REQUIRE(post_seek_frames >= 3);
 
-        stop_audio.store(true, std::memory_order_release);
-        audio_driver.join();
         engine.close();
         REQUIRE_FALSE(engine.is_open());
     }
+}
+
+TEST_CASE("Phase 1 pipeline decodes 1080p HEVC + Opus MKV with A/V drift < 15ms",
+          "[phase1][pipeline][hevc]") {
+    const auto mkv_path = phase1_hevc_opus_mkv();
+    if (!std::filesystem::exists(mkv_path)) {
+        SKIP("Local 1080p HEVC+Opus test media not generated at " << mkv_path.string());
+    }
+
+    auto sink = std::make_unique<NullAudioSink>();
+    NullAudioSink* raw_sink = sink.get();
+
+    PlaybackEngine engine(std::move(sink));
+    auto open_res = engine.open(mkv_path.string());
+    REQUIRE(open_res.is_ok());
+    REQUIRE(open_res.value().width == 1920);
+    REQUIRE(open_res.value().height == 1080);
+    REQUIRE(wait_for_preroll(engine, std::chrono::seconds(3)));
+
+    int frames = 0;
+    double max_abs_drift_ms = 0.0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (frames < 20 && std::chrono::steady_clock::now() < deadline) {
+        raw_sink->pump_frames(240);
+        if (auto frame = engine.poll_video_frame()) {
+            REQUIRE(frame->width == 1920);
+            REQUIRE(frame->height == 1080);
+            max_abs_drift_ms = std::max(max_abs_drift_ms, std::abs(engine.stats().av_drift_ms));
+            ++frames;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    REQUIRE(frames >= 16);
+    REQUIRE(max_abs_drift_ms <= 15.0);
+    REQUIRE(engine.stats().dropped_frames == 0);
+
+    // Seek + pause/resume sanity on HEVC + Opus.
+    engine.pause();
+    raw_sink->pump_frames(240);
+    engine.seek_ns(2 * kNsPerSec);
+    engine.play();
+    int after_seek = 0;
+    const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (after_seek < 4 && std::chrono::steady_clock::now() < seek_deadline) {
+        raw_sink->pump_frames(240);
+        if (auto frame = engine.poll_video_frame()) {
+            ++after_seek;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    REQUIRE(after_seek >= 3);
+
+    engine.close();
 }

@@ -63,6 +63,15 @@ void FileDialog::open(Kind kind, SDL_Window* parent, const std::string& start_fo
         wake.type = SDL_EVENT_USER;
         SDL_PushEvent(&wake);
     };
+    if (kind == Kind::Folder) {
+        SDL_ShowOpenFolderDialog(
+            answer,
+            new std::shared_ptr<Mailbox>(mailbox_),
+            parent,
+            start_folder.empty() ? nullptr : start_folder.c_str(),
+            false);
+        return;
+    }
     const bool media = kind != Kind::Subtitle;
     SDL_ShowOpenFileDialog(answer,
                            new std::shared_ptr<Mailbox>(mailbox_),

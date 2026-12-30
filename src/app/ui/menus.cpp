@@ -136,6 +136,14 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
         ImGui::Separator();
         command_item(view, actions, Command::SeekBackward, media);
         command_item(view, actions, Command::SeekForward, media);
+        const bool picture = media && view.session.media_info().width > 0;
+        command_item(view, actions, Command::StepBackward, picture);
+        command_item(view, actions, Command::StepForward, picture);
+        command_item(view,
+                     actions,
+                     Command::RepeatSection,
+                     media,
+                     view.session.repeat_start_ns() != demux::kNoPtsNs);
         const bool chapters = media && !view.session.media_info().chapters.empty();
         if (ImGui::BeginMenu("Chapter", chapters)) {
             draw_chapter_menu(view, actions);
@@ -200,10 +208,33 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
             ImGui::EndMenu();
         }
         command_item(view, actions, Command::ToggleInterpolation, true, settings.smooth_motion);
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Aspect ratio")) {
+            for (size_t i = 0; i < kAspects.size(); ++i) {
+                if (ImGui::MenuItem(
+                        i == 0 ? "As in the file" : kAspects[i].name, nullptr, view.aspect == i)) {
+                    actions.push_back({Command::SetAspect, static_cast<double>(i)});
+                }
+            }
+            ImGui::EndMenu();
+        }
+        command_item(view, actions, Command::ZoomIn);
+        command_item(view, actions, Command::ZoomOut);
+        command_item(view, actions, Command::ZoomReset, view.zoom != 1.0);
+        ImGui::Separator();
+        command_item(view,
+                     actions,
+                     Command::TakeScreenshot,
+                     media && view.session.media_info().width > 0);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Subtitle")) {
         draw_subtitle_menu(view, actions);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Tools")) {
+        command_item(view, actions, Command::ShowSound);
+        command_item(view, actions, Command::ShowSettings);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
@@ -224,7 +255,7 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
 }
 
 void PlayerUi::draw_speed_menu(const UiView& view, ActionList& actions) {
-    for (const double speed : {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0}) {
+    for (const double speed : {0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0}) {
         char label[24];
         std::snprintf(label, sizeof(label), "%.2fx", speed);
         const char* key = speed == 1.0 ? view.key(Command::SpeedReset) : nullptr;

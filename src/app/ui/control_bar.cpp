@@ -108,7 +108,7 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         actions.push_back({Command::NextFile});
     }
     next_small(12.0f);
-    draw_volume(view, actions, viewport.Size.x > px(620.0f) ? 110.0f : 0.0f);
+    draw_volume(view, actions, viewport.Size.x > px(700.0f) ? 110.0f : 0.0f);
 
     // Right side, laid out from the edge.
     float right = origin.x + width;
@@ -152,6 +152,17 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
                     true,
                     playlist_visible_ ? IconStyle::Active : IconStyle::Plain)) {
         actions.push_back({Command::TogglePlaylist});
+    }
+
+    place(px(kButton));
+    if (icon_button("##settings",
+                    Icon::Settings,
+                    kButton,
+                    "Settings",
+                    view.key(Command::ShowSettings),
+                    true,
+                    panel_ == Panel::Settings ? IconStyle::Active : IconStyle::Plain)) {
+        actions.push_back({Command::ShowSettings});
     }
 
     char speed[16];
@@ -251,6 +262,30 @@ void PlayerUi::draw_seek_bar(const UiView& view, ActionList& actions, float widt
                                    faded(color::kShade));
             }
         }
+        // The section that is being repeated
+        const auto x_of = [&](int64_t time_ns) {
+            const double at = static_cast<double>(time_ns - view.start_ns()) /
+                              static_cast<double>(duration);
+            return bar_x + bar_width * static_cast<float>(std::clamp(at, 0.0, 1.0));
+        };
+        const int64_t repeat_start = view.session.repeat_start_ns();
+        const int64_t repeat_end = view.session.repeat_end_ns();
+        const auto mark = [&](int64_t time_ns) {
+            const float x = x_of(time_ns);
+            list.AddRectFilled(ImVec2(x - px(1.5f), top - px(5.0f)),
+                               ImVec2(x + px(1.5f), bottom + px(5.0f)),
+                               faded(color::kWarning),
+                               px(1.5f));
+        };
+        if (repeat_end != demux::kNoPtsNs) {
+            list.AddRectFilled(ImVec2(x_of(repeat_start), top - px(4.0f)),
+                               ImVec2(x_of(repeat_end), top - px(2.0f)),
+                               faded(color::kWarning));
+            mark(repeat_end);
+        }
+        if (repeat_start != demux::kNoPtsNs) {
+            mark(repeat_start);
+        }
         list.AddCircleFilled(ImVec2(knob_x, origin.y + row_height * 0.5f),
                              px(hovered ? 9.0f : 8.0f),
                              faded(IM_COL32_WHITE));
@@ -265,10 +300,30 @@ void PlayerUi::draw_seek_bar(const UiView& view, ActionList& actions, float widt
                 chapter_title = chapter.title.c_str();
             }
         }
+        const bool preview = view.settings.seek_preview && media.width > 0;
+        if (preview && mouse != preview_at_) {
+            preview_at_ = mouse;
+            actions.push_back({Command::ShowPreview, static_cast<double>(time)});
+        }
         const TimeText text(time);
+        // Kept clear of the edges of the window
+        const float half = preview ? px(Thumbnail::kMaxWidth * 0.5f + 16.0f) : px(60.0f);
+        const float window = ImGui::GetMainViewport()->Size.x;
+        const float tooltip_x =
+            window > 2.0f * half ? std::clamp(bar_x + bar_width * mouse, half, window - half)
+                                 : window * 0.5f;
         ImGui::SetNextWindowPos(
-            ImVec2(bar_x + bar_width * mouse, origin.y - px(6.0f)), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+            ImVec2(tooltip_x, origin.y - px(6.0f)), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
         if (ImGui::BeginTooltip()) {
+            if (preview && thumbnail_ && thumbnail_size_.x > 0.0f) {
+                // Half a pixel in, so that nothing beside the picture is mixed in
+                const ImVec2 last((thumbnail_size_.x - 0.5f) / Thumbnail::kMaxWidth,
+                                  (thumbnail_size_.y - 0.5f) / Thumbnail::kMaxHeight);
+                ImGui::Image(thumbnail_->GetTexRef(),
+                             px(thumbnail_size_.x, thumbnail_size_.y),
+                             ImVec2(0.5f / Thumbnail::kMaxWidth, 0.5f / Thumbnail::kMaxHeight),
+                             last);
+            }
             ImGui::TextUnformatted(text.c_str());
             if (chapter_title != nullptr && chapter_title[0] != '\0') {
                 ImGui::SameLine();

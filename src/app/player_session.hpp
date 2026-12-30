@@ -43,6 +43,15 @@ public:
     void toggle_pause();
     void seek_ns(int64_t target_ns);
     void seek_relative_ns(int64_t delta_ns);
+    // Pauses and moves on, or back, by a single picture.
+    void step(bool forward);
+
+    // Playing part of the file over and over: the first call marks the start, the second the end,
+    // the third stops it.
+    void mark_repeat();
+    // Media time; kNoPtsNs while not marked.
+    [[nodiscard]] int64_t repeat_start_ns() const noexcept { return repeat_start_ns_; }
+    [[nodiscard]] int64_t repeat_end_ns() const noexcept { return repeat_end_ns_; }
     // Call after a seek that went straight to the engine: plays on if the end had been reached.
     void resume_from_end();
 
@@ -79,6 +88,9 @@ private:
     std::string path_{};
     std::string filename_{};
     std::string error_message_{};
+
+    int64_t repeat_start_ns_{demux::kNoPtsNs};
+    int64_t repeat_end_ns_{demux::kNoPtsNs};
 
     bool scrubbing_{false};
     bool resume_after_scrub_{false};

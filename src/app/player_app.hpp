@@ -7,6 +7,7 @@
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
 #include "app/telemetry_hud.hpp"
+#include "app/thumbnailer.hpp"
 #include "app/ui/player_ui.hpp"
 #include "core/frame_pool.hpp"
 #include "gpu/vulkan_renderer.hpp"
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -105,6 +107,13 @@ private:
     void change_volume(double volume);
     void change_audio_delay(int64_t delay_ns);
     void change_subtitle_delay(int64_t delay_ns);
+    void change_zoom(double zoom);
+    void mark_repeat();
+    void take_screenshot();
+    void report_screenshot();
+    [[nodiscard]] std::filesystem::path screenshot_folder() const;
+    // Gives a command the key the user just pressed in the settings.
+    void assign_key(Command command, const SDL_KeyboardEvent& key);
     void show_position();
     void show_track(const char* kind,
                     int32_t index,
@@ -138,6 +147,13 @@ private:
     ui::PlayerUi ui_{};
     ActionList actions_{};
     FileDialog file_dialog_{};
+    Thumbnailer thumbnailer_{};
+    bool thumbnail_expected_{false};
+    // The name of the file once it has been written; empty when that failed.
+    std::future<std::string> screenshot_{};
+    size_t aspect_{0}; // Index in ui::kAspects
+    double zoom_{1.0};
+    float sample_aspect_{1.0f}; // Of the picture on screen
     std::vector<std::string> dropped_files_{};
 
     Playlist playlist_{};

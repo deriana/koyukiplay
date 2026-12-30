@@ -2,13 +2,16 @@
 #include "app/player_app.hpp"
 
 #include "app/file_types.hpp"
+#include "app/image_writer.hpp"
 #include "app/media_files.hpp"
+#include "app/screenshot.hpp"
 #include "app/text_file.hpp"
 #include "app/time_text.hpp"
 #include "app/utf8_path.hpp"
 #include "core/logger.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <system_error>
@@ -21,6 +24,7 @@ namespace {
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
 constexpr double kSpeedStep = 0.25;
 constexpr double kVolumeStep = 0.05;
+constexpr double kZoomStep = 0.1;
 constexpr int64_t kDelayStepNs = 50'000'000LL;
 constexpr const char* kSettingsFile = "settings.txt";
 constexpr const char* kHistoryFile = "history.txt";
@@ -140,6 +144,8 @@ bool PlayerApp::play_item(size_t index) {
             fit_window_to_video();
         }
     }
+    thumbnailer_.set_file(opened && session_.media_info().width > 0 ? path : std::string{});
+    ui_.clear_thumbnail();
     last_state_ = session_.state();
     last_input_ms_ = SDL_GetTicks();
     update_title();
@@ -191,6 +197,10 @@ void PlayerApp::take_dialog_result() {
             for (const std::string& path : picked.utf8_paths) {
                 load_subtitle_file(path);
             }
+            break;
+        case FileDialog::Kind::Folder:
+            settings_.screenshot_folder = picked.utf8_paths.front();
+            apply_settings();
             break;
     }
 }
@@ -341,7 +351,28 @@ void PlayerApp::remember_window_size() {
 // ---------------------------------------------------------------------------
 // Keys and commands
 // ---------------------------------------------------------------------------
+void PlayerApp::assign_key(Command command, const SDL_KeyboardEvent& key) {
+    const KeyChord chord = chord_from_event(key);
+    const std::optional<Command> previous = settings_.keys.find(chord);
+    settings_.keys.set(command, chord);
+    apply_settings();
+    if (previous && *previous != command) {
+        ui_.show_message(MessageText("%s no longer runs \"%s\"",
+                                     settings_.keys.text(command).c_str(),
+                                     command_info(*previous).label));
+    }
+}
+
 void PlayerApp::handle_key(const SDL_KeyboardEvent& key) {
+    if (const auto waiting = ui_.waiting_for_key()) {
+        if (!key.repeat && !is_modifier_key(key.key)) {
+            ui_.stop_waiting_for_key();
+            if (key.key != SDLK_ESCAPE) {
+                assign_key(*waiting, key);
+            }
+        }
+        return;
+    }
     if (key.key == SDLK_ESCAPE) {
         if (!key.repeat && !(ui_ready_ && ui_.close_top()) && is_fullscreen()) {
             toggle_fullscreen();
@@ -403,6 +434,7 @@ void PlayerApp::run_command(const Action& action) {
         case Command::Stop:
             remember_position();
             session_.stop();
+            thumbnailer_.set_file({});
             update_title();
             break;
         case Command::PreviousFile:
@@ -440,6 +472,14 @@ void PlayerApp::run_command(const Action& action) {
             }
             break;
         }
+        case Command::StepBackward:
+        case Command::StepForward:
+            session_.step(action.command == Command::StepForward);
+            last_state_ = session_.state();
+            break;
+        case Command::RepeatSection:
+            mark_repeat();
+            break;
         case Command::SpeedDown:
             change_speed(speed_ - kSpeedStep);
             break;
@@ -551,6 +591,35 @@ void PlayerApp::run_command(const Action& action) {
             apply_settings();
             ui_.show_message(MessageText("Smooth motion %s", on_off(settings_.smooth_motion)));
             break;
+        case Command::NextAspect:
+            run_command({Command::SetAspect,
+                         static_cast<double>((aspect_ + 1) % ui::kAspects.size())});
+            break;
+        case Command::SetAspect:
+            aspect_ = std::min(static_cast<size_t>(number), ui::kAspects.size() - 1);
+            ui_.show_message(MessageText("Aspect ratio: %s", ui::kAspects[aspect_].name));
+            break;
+        case Command::ZoomIn:
+            change_zoom(zoom_ + kZoomStep);
+            break;
+        case Command::ZoomOut:
+            change_zoom(zoom_ - kZoomStep);
+            break;
+        case Command::ZoomReset:
+            change_zoom(1.0);
+            break;
+        case Command::TakeScreenshot:
+            take_screenshot();
+            break;
+        case Command::PickScreenshotFolder:
+            file_dialog_.open(FileDialog::Kind::Folder,
+                              window_.get(),
+                              path_to_utf8(screenshot_folder().parent_path() / ""));
+            break;
+        case Command::ShowPreview:
+            thumbnailer_.request(static_cast<int64_t>(number), session_.media_info().duration_ns);
+            thumbnail_expected_ = true;
+            break;
         case Command::NextUpscaler:
             run_command({Command::SetUpscaler,
                          static_cast<double>((static_cast<int>(settings_.upscaler) + 1) % 3)});
@@ -627,6 +696,9 @@ void PlayerApp::run_command(const Action& action) {
         case Command::ShowSound:
             ui_.open_panel(ui::Panel::Sound);
             break;
+        case Command::ShowSettings:
+            ui_.open_panel(ui::Panel::Settings);
+            break;
         case Command::ShowKeys:
             ui_.open_panel(ui::Panel::Keys);
             break;
@@ -685,6 +757,82 @@ void PlayerApp::change_subtitle_delay(int64_t delay_ns) {
     ui_.show_message(
         MessageText("Subtitles %+d ms",
                     static_cast<int>(session_.engine().stats().subtitle_delay_ns / 1'000'000)));
+}
+
+void PlayerApp::change_zoom(double zoom) {
+    zoom_ = std::round(std::clamp(zoom, 0.3, 4.0) * 10.0) / 10.0;
+    ui_.show_message(MessageText("Zoom %d%%", static_cast<int>(zoom_ * 100.0 + 0.5)));
+}
+
+void PlayerApp::mark_repeat() {
+    if (!session_.has_media()) {
+        return;
+    }
+    session_.mark_repeat();
+    const auto text = [this](int64_t time_ns) {
+        return TimeText(time_ns - session_.media_info().start_ns);
+    };
+    if (session_.repeat_start_ns() == demux::kNoPtsNs) {
+        ui_.show_message("The section no longer repeats");
+    } else if (session_.repeat_end_ns() == demux::kNoPtsNs) {
+        ui_.show_message(MessageText("Repeat from %s: press %s again at the end",
+                                     text(session_.repeat_start_ns()).c_str(),
+                                     settings_.keys.text(Command::RepeatSection).c_str()));
+    } else {
+        ui_.show_message(MessageText("Repeating %s to %s",
+                                     text(session_.repeat_start_ns()).c_str(),
+                                     text(session_.repeat_end_ns()).c_str()));
+    }
+}
+
+std::filesystem::path PlayerApp::screenshot_folder() const {
+    if (!settings_.screenshot_folder.empty()) {
+        return path_from_utf8(settings_.screenshot_folder);
+    }
+    const char* pictures = SDL_GetUserFolder(SDL_FOLDER_PICTURES);
+    return pictures != nullptr ? path_from_utf8(pictures) / "KoyukiPlay" : std::filesystem::path();
+}
+
+void PlayerApp::take_screenshot() {
+    if (screenshot_.valid()) {
+        return; // The last one is still being written.
+    }
+    const std::filesystem::path folder = screenshot_folder();
+    auto picture = session_.has_media() ? renderer_.read_picture()
+                                        : core::Error{core::ErrorCode::NotInitialized, ""};
+    if (picture.is_err() || folder.empty()) {
+        ui_.show_message("There is no picture to save");
+        return;
+    }
+    gpu::RgbaImage image = std::move(picture).value();
+    resize_width(image, display_width(image.width, sample_aspect_));
+    if (settings_.screenshot_subtitles) {
+        sub::SubtitleOverlay subtitles{};
+        session_.engine().draw_subtitles(image.width, image.height, subtitles);
+        draw_overlay(image, subtitles);
+    }
+    const int64_t time_ns =
+        session_.engine().stats().position_ns - session_.media_info().start_ns;
+    screenshot_ = std::async(
+        std::launch::async,
+        [folder, time_ns, name = session_.filename(), pixels = std::move(image)]() -> std::string {
+            std::error_code ignored;
+            std::filesystem::create_directories(folder, ignored);
+            const std::filesystem::path path = screenshot_path(folder, name, time_ns);
+            const bool ok =
+                write_png(path_to_utf8(path), pixels.pixels, pixels.width, pixels.height).is_ok();
+            return ok ? path_to_utf8(path.filename()) : std::string{};
+        });
+}
+
+void PlayerApp::report_screenshot() {
+    if (!screenshot_.valid() ||
+        screenshot_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+    }
+    const std::string name = screenshot_.get();
+    ui_.show_message(name.empty() ? MessageText("The screenshot could not be saved")
+                                  : MessageText("Saved %s", name.c_str()));
 }
 
 void PlayerApp::show_position() {

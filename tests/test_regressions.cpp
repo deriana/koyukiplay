@@ -627,3 +627,69 @@ TEST_CASE("Text in an old encoding is converted", "[subtitles]") {
     REQUIRE(windows_1252_to_utf8("\xe9t\xe9 \x93" "a\x94 \x80") ==
             reinterpret_cast<const char*>(u8"été “a” €"));
 }
+
+TEST_CASE("Pictures can be stepped through one by one", "[engine][step]") {
+    REQUIRE_MEDIA("sync.mkv"); // 60 pictures per second, a single keyframe
+    Player player("sync.mkv");
+    PlaybackEngine& engine = player.engine;
+    REQUIRE(player.wait_for_picture(0) == 0);
+    engine.step_forward(); // Does nothing while playing
+    engine.pause();
+    engine.seek_ns(4 * kNsPerSec);
+    const int64_t first = player.wait_for_picture(0);
+    REQUIRE(std::abs(first - 4 * kNsPerSec) <= 20 * kNsPerMs);
+
+    const auto number = [first](int64_t pts_ns) {
+        return static_cast<int>(std::lround(to_seconds(pts_ns - first) * 60.0));
+    };
+    REQUIRE_FALSE(engine.poll_video_frame());
+    for (int i = 1; i <= 5; ++i) {
+        engine.step_forward();
+        REQUIRE(number(player.wait_for_picture(0)) == i);
+        REQUIRE_FALSE(engine.poll_video_frame());
+    }
+    REQUIRE(player.position() == Catch::Approx(to_seconds(first) + 5.0 / 60.0).margin(0.002));
+    for (int i = 4; i >= -2; --i) {
+        engine.step_backward();
+        REQUIRE(number(player.wait_for_picture(0)) == i);
+    }
+
+    // So far that the sound that is not being played would hold everything up
+    int last = -2;
+    for (int i = 0; i < 180; ++i) {
+        engine.step_forward();
+        int next = number(player.wait_for_picture(0));
+        if (next == last) { // A long way ahead, the same picture comes once more.
+            next = number(player.wait_for_picture(0));
+        }
+        REQUIRE(next == last + 1);
+        last = next;
+    }
+
+    // Sound continues from the picture on screen.
+    const double here = player.position();
+    engine.play();
+    REQUIRE(number(player.wait_for_picture(0)) == last);
+    double heard = 0.0;
+    for (int i = 0; i < 200 && heard == 0.0; ++i) {
+        const auto& block = player.play_block();
+        const auto it = std::find_if(block.begin(), block.end(), [](float s) { return s > 0.0f; });
+        heard = it == block.end() ? 0.0 : static_cast<double>(*it) * kRampSeconds;
+    }
+    REQUIRE(heard == Catch::Approx(here).margin(0.03));
+
+    // At the end there is no next picture, and going back still works.
+    engine.pause();
+    engine.seek_ns(9950 * kNsPerMs);
+    int64_t at_end = player.wait_for_picture(0);
+    for (int i = 0; i < 10; ++i) {
+        engine.step_forward();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (auto frame = engine.poll_video_frame()) {
+            at_end = frame->pts_ns;
+        }
+    }
+    REQUIRE(to_seconds(at_end) == Catch::Approx(10.0 - 1.0 / 60.0).margin(0.005));
+    engine.step_backward();
+    REQUIRE(number(player.wait_for_picture(0)) == number(at_end) - 1);
+}

@@ -5,14 +5,30 @@
 #include "app/player_session.hpp"
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
+#include "app/thumbnailer.hpp"
 #include "app/ui/theme.hpp"
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace koyuki::app::ui {
+
+struct Aspect {
+    const char* name;
+    double ratio; // 0 follows the file
+};
+inline constexpr std::array<Aspect, 6> kAspects = {{
+    {"as in the file", 0.0},
+    {"16:9", 16.0 / 9.0},
+    {"4:3", 4.0 / 3.0},
+    {"21:9", 21.0 / 9.0},
+    {"2.39:1", 2.39},
+    {"1:1", 1.0},
+}};
 
 // What the UI shows. Valid for one frame.
 struct UiView {
@@ -22,6 +38,8 @@ struct UiView {
     const Playlist& playlist;
     const History& history;
     Settings& settings; // After changing it, send Command::ApplySettings.
+    size_t aspect{0}; // Index in kAspects
+    double zoom{1.0};
     bool fullscreen{false};
     bool statistics_visible{false};
 
@@ -37,6 +55,7 @@ struct UiView {
 enum class Panel : uint8_t {
     None,
     Sound,
+    Settings,
     Keys,
     About,
 };
@@ -66,6 +85,15 @@ public:
     void toggle_playlist() noexcept { playlist_visible_ = !playlist_visible_; }
     [[nodiscard]] bool playlist_visible() const noexcept { return playlist_visible_; }
 
+    // The picture to show above the seek bar.
+    void set_thumbnail(const Thumbnail& thumbnail);
+    void clear_thumbnail() noexcept { thumbnail_size_ = {}; }
+    [[nodiscard]] bool has_thumbnail() const noexcept { return thumbnail_size_.x > 0.0f; }
+
+    // The command that gets the next key the user presses.
+    [[nodiscard]] std::optional<Command> waiting_for_key() const noexcept { return key_wanted_; }
+    void stop_waiting_for_key() noexcept { key_wanted_.reset(); }
+
     // Shows a short message for a moment.
     void show_message(std::string_view text);
 
@@ -93,6 +121,8 @@ private:
 
     void draw_playlist(const UiView& view, ActionList& actions);
     void draw_panel(const UiView& view, ActionList& actions);
+    void draw_settings(const UiView& view, ActionList& actions);
+    void draw_key_settings(const UiView& view, ActionList& actions);
 
     Theme theme_{};
     Panel panel_{Panel::None};
@@ -103,6 +133,12 @@ private:
     bool scrubbing_{false};
     bool playlist_visible_{false};
     size_t playlist_scrolled_to_{SIZE_MAX}; // The entry that has been brought into view
+
+    std::optional<Command> key_wanted_{};
+    // Registered with ImGui, whose renderer copies it to the GPU.
+    std::unique_ptr<ImTextureData> thumbnail_{};
+    ImVec2 thumbnail_size_{}; // Of the part in use; zero while there is no picture
+    float preview_at_{-1.0f}; // Where on the seek bar the last picture was asked for
 
     std::array<char, 256> message_{};
     double message_until_{0.0};

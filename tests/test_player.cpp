@@ -1,5 +1,7 @@
 #include "app/image_writer.hpp"
 #include "app/player_session.hpp"
+#include "app/screenshot.hpp"
+#include "app/thumbnailer.hpp"
 #include "app/utf8_path.hpp"
 #include "audio/silent_audio_sink.hpp"
 
@@ -21,6 +23,7 @@ using koyuki::app::PlayerState;
 namespace {
 
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
+constexpr int64_t kNsPerMs = 1'000'000LL;
 
 std::string media(const char* name) {
     return koyuki::app::path_to_utf8(std::filesystem::path(KOYUKI_REGRESSION_MEDIA_DIR) /
@@ -195,4 +198,74 @@ TEST_CASE("PNG files survive a round trip through a Japanese file name", "[playe
     file.close();
     std::filesystem::remove(koyuki::app::path_from_utf8(path));
     REQUIRE(koyuki::app::write_png(path, {}, 16, 9).is_err());
+}
+
+TEST_CASE("Small pictures come from the right moment", "[engine][thumbnail]") {
+    REQUIRE_MEDIA("video_only.mkv"); // 320 x 180 with wide pixels
+    koyuki::app::Thumbnailer thumbnailer;
+    const auto wait = [&thumbnailer]() {
+        for (int i = 0; i < 500; ++i) {
+            if (auto picture = thumbnailer.take()) {
+                return *picture;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return koyuki::app::Thumbnail{};
+    };
+    thumbnailer.request(kNsPerSec, 5 * kNsPerSec); // No file yet
+    thumbnailer.set_file(media("video_only.mkv"));
+    REQUIRE_FALSE(thumbnailer.take().has_value());
+    thumbnailer.request(kNsPerSec, 5 * kNsPerSec);
+    const koyuki::app::Thumbnail picture = wait();
+    REQUIRE(picture.width == 240);
+    REQUIRE(picture.height == 101);
+    REQUIRE(picture.rgba.size() == 240U * 101U * 4U);
+    // testsrc2 starts with a red bar at the left.
+    const size_t pixel = (80U * 240U + 6U) * 4U;
+    REQUIRE(picture.rgba[pixel] > 200);
+    REQUIRE(picture.rgba[pixel + 1] < 60);
+    REQUIRE(picture.rgba[pixel + 2] < 60);
+
+    // Many requests, files that are no videos, and leaving in the middle of it
+    for (int i = 0; i < 50; ++i) {
+        thumbnailer.request(i * 100 * kNsPerMs, 5 * kNsPerSec);
+    }
+    REQUIRE(wait().width == 240);
+    thumbnailer.set_file("missing.mkv");
+    thumbnailer.request(0, kNsPerSec);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE_FALSE(thumbnailer.take().has_value());
+    thumbnailer.set_file(media("sync.mkv"));
+    thumbnailer.request(5 * kNsPerSec, 10 * kNsPerSec);
+}
+
+TEST_CASE("A screenshot has square pixels and its subtitles", "[screenshot]") {
+    koyuki::gpu::RgbaImage image{4, 1, {0, 0, 0, 255, 100, 0, 0, 255, 200, 0, 0, 255, 40, 0, 0, 255}};
+    REQUIRE(koyuki::app::display_width(4, 2.0f) == 8);
+    REQUIRE(koyuki::app::display_width(4, 1.0f) == 4);
+    REQUIRE(koyuki::app::display_width(4, 0.0f) == 4);
+    koyuki::app::resize_width(image, 8);
+    REQUIRE((image.width == 8 && image.pixels.size() == 32));
+    REQUIRE((image.pixels[0] == 0 && image.pixels[28] == 40));
+    REQUIRE((image.pixels[4] == 25 && image.pixels[3] == 255));
+
+    koyuki::sub::SubtitleOverlay overlay{};
+    overlay.ensure_size(8, 1);
+    overlay.has_content = true;
+    overlay.dirty = {7, 0, 1, 1};
+    overlay.rgba[28] = 100; // Half covered by a premultiplied colour
+    overlay.rgba[31] = 128;
+    koyuki::app::draw_overlay(image, overlay);
+    REQUIRE((image.pixels[28] == 120 && image.pixels[24] != 120));
+
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "koyuki_shots";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const int64_t time = 3'723'004LL * kNsPerMs;
+    const auto first = koyuki::app::screenshot_path(folder, "Show 1.5.mkv", time);
+    REQUIRE(first.filename() == "Show 1.5 01-02-03.004.png");
+    std::ofstream(first) << "x";
+    REQUIRE(koyuki::app::screenshot_path(folder, "Show 1.5.mkv", time).filename() ==
+            "Show 1.5 01-02-03.004 (2).png");
+    std::filesystem::remove_all(folder);
 }

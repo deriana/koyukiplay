@@ -26,6 +26,9 @@ struct Settings {
 
     bool always_show_controls{false};
     bool show_remaining_time{false};
+    bool seek_preview{true}; // Small pictures above the seek bar
+    std::string screenshot_folder{}; // Empty for the folder KoyukiPlay among the pictures
+    bool screenshot_subtitles{true};
     RepeatMode repeat{RepeatMode::Off};
     bool shuffle{false};
     bool play_next_file{true};

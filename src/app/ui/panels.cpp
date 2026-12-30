@@ -1,3 +1,5 @@
+#include "app/ui/panels.hpp"
+
 #include "app/ui/icons.hpp"
 #include "app/ui/player_ui.hpp"
 #include "app/ui/widgets.hpp"
@@ -56,6 +58,8 @@ void draw_keys(const UiView& view) {
     }
 }
 
+} // namespace
+
 void draw_delay_row(const char* label,
                     int64_t delay_ns,
                     Command later,
@@ -93,6 +97,8 @@ void draw_delay_row(const char* label,
     ImGui::EndDisabled();
     ImGui::PopID();
 }
+
+namespace {
 
 using Gains = decltype(Settings::equalizer_gains_db);
 
@@ -166,6 +172,8 @@ void draw_equalizer(Settings& settings, bool& changed) {
     ImGui::PopFont();
 }
 
+} // namespace
+
 void draw_sound(const UiView& view, ActionList& actions) {
     bool changed = toggle_switch("Night mode", view.settings.night_mode);
     item_tooltip("Quiet parts louder, loud parts quieter", view.key(Command::ToggleNightMode));
@@ -185,6 +193,8 @@ void draw_sound(const UiView& view, ActionList& actions) {
         actions.push_back({Command::ApplySettings});
     }
 }
+
+namespace {
 
 void draw_about() {
     const float width = ImGui::GetContentRegionAvail().x;
@@ -208,7 +218,14 @@ void PlayerUi::draw_panel(const UiView& view, ActionList& actions) {
     bool open = true;
     switch (panel_) {
         case Panel::None:
+            key_wanted_.reset();
             return;
+        case Panel::Settings:
+            if (begin_panel("Settings", open, 640.0f, 500.0f)) {
+                draw_settings(view, actions);
+            }
+            ImGui::End();
+            break;
         case Panel::Sound:
             if (begin_panel("Sound", open, 520.0f, 0.0f)) {
                 draw_sound(view, actions);
@@ -230,6 +247,9 @@ void PlayerUi::draw_panel(const UiView& view, ActionList& actions) {
     }
     if (!open) {
         panel_ = Panel::None;
+    }
+    if (panel_ != Panel::Settings) {
+        key_wanted_.reset();
     }
 }
 

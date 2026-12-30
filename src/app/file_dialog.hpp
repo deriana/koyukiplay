@@ -11,7 +11,7 @@ namespace koyuki::app {
 // The file picker of the operating system. It runs on its own while the video plays on.
 class FileDialog {
 public:
-    enum class Kind { Media, MoreMedia, Subtitle };
+    enum class Kind { Media, MoreMedia, Subtitle, Folder };
 
     struct Result {
         Kind kind{Kind::Media};

@@ -82,7 +82,9 @@ void PlayerUi::handle_video_mouse(const UiView& view, ActionList& actions) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         ImGui::OpenPopup("##context");
     }
-    if (io.MouseWheel != 0.0f) {
+    if (io.MouseWheel != 0.0f && io.KeyCtrl) {
+        actions.push_back({io.MouseWheel > 0.0f ? Command::ZoomIn : Command::ZoomOut});
+    } else if (io.MouseWheel != 0.0f) {
         actions.push_back({Command::ChangeVolume, static_cast<double>(io.MouseWheel) * 0.05});
     }
 }
@@ -101,6 +103,34 @@ bool PlayerUi::close_top() {
         return true;
     }
     return false;
+}
+
+void PlayerUi::set_thumbnail(const Thumbnail& thumbnail) {
+    if (!thumbnail_) {
+        thumbnail_ = std::make_unique<ImTextureData>();
+        thumbnail_->Create(ImTextureFormat_RGBA32, Thumbnail::kMaxWidth, Thumbnail::kMaxHeight);
+        thumbnail_->UseColors = true;
+        thumbnail_->SetStatus(ImTextureStatus_WantCreate);
+        ImGui::RegisterUserTexture(thumbnail_.get());
+    }
+    const size_t row = static_cast<size_t>(thumbnail.width) * 4U;
+    for (int y = 0; y < thumbnail.height; ++y) {
+        std::memcpy(thumbnail_->GetPixelsAt(0, y),
+                    thumbnail.rgba.data() + static_cast<size_t>(y) * row,
+                    row);
+    }
+    if (thumbnail_->Status != ImTextureStatus_WantCreate) {
+        const ImTextureRect changed{0,
+                                    0,
+                                    static_cast<unsigned short>(thumbnail.width),
+                                    static_cast<unsigned short>(thumbnail.height)};
+        thumbnail_->Updates.resize(0);
+        thumbnail_->Updates.push_back(changed);
+        thumbnail_->UpdateRect = changed;
+        thumbnail_->SetStatus(ImTextureStatus_WantUpdates);
+    }
+    thumbnail_size_ =
+        ImVec2(static_cast<float>(thumbnail.width), static_cast<float>(thumbnail.height));
 }
 
 void PlayerUi::show_message(std::string_view text) {

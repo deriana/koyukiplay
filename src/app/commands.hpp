@@ -24,6 +24,9 @@ enum class Command : uint8_t {
     SeekForwardShort,
     PreviousChapter,
     NextChapter,
+    StepBackward,
+    StepForward,
+    RepeatSection,
     SpeedDown,
     SpeedUp,
     SpeedReset,
@@ -40,6 +43,11 @@ enum class Command : uint8_t {
     NextUpscaler,
     ToggleInterpolation,
     FitWindow,
+    NextAspect,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    TakeScreenshot,
     NextSubtitleTrack,
     OpenSubtitle,
     SubtitleDelayUp,
@@ -50,6 +58,7 @@ enum class Command : uint8_t {
     ToggleStatistics,
     ToggleAlwaysShowControls,
     ShowSound,
+    ShowSettings,
     ShowKeys,
     ShowAbout,
     Quit,
@@ -64,6 +73,9 @@ enum class Command : uint8_t {
     SetAudioTrack,    // number: track index
     SetSubtitleTrack, // number: track index, -1 for off
     SetUpscaler,      // number: gpu::ShaderMode
+    SetAspect,        // number: index in ui::kAspects
+    ShowPreview,      // number: time since the start in ns, for the picture above the seek bar
+    PickScreenshotFolder,
     SetAudioDelay,    // number: ns
     SetSubtitleDelay, // number: ns
     SetRepeat,        // number: RepeatMode

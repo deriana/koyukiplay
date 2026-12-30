@@ -28,6 +28,9 @@ template <typename S, typename F> void for_each_setting(S& s, F&& f) {
     f("hardware_decoding", s.hardware_decoding, false, true);
     f("always_show_controls", s.always_show_controls, false, true);
     f("show_remaining_time", s.show_remaining_time, false, true);
+    f("seek_preview", s.seek_preview, false, true);
+    f("screenshot_folder", s.screenshot_folder, std::string{}, std::string{});
+    f("screenshot_subtitles", s.screenshot_subtitles, false, true);
     f("repeat", s.repeat, RepeatMode::Off, RepeatMode::One);
     f("shuffle", s.shuffle, false, true);
     f("play_next_file", s.play_next_file, false, true);
@@ -54,7 +57,9 @@ template <typename T> void append_value(std::string& out, const T& value) {
 }
 
 template <typename T> void read_value(std::string_view text, T& value, T lowest, T highest) {
-    if constexpr (std::is_same_v<T, bool> || std::is_enum_v<T>) {
+    if constexpr (std::is_same_v<T, std::string>) {
+        value = text;
+    } else if constexpr (std::is_same_v<T, bool> || std::is_enum_v<T>) {
         int number = static_cast<int>(value);
         read_value(text, number, static_cast<int>(lowest), static_cast<int>(highest));
         value = static_cast<T>(number);

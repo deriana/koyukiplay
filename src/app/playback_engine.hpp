@@ -101,6 +101,10 @@ public:
     void toggle_pause() noexcept;
     void seek_ns(int64_t target_ns) noexcept;
     void seek_relative_ns(int64_t delta_ns) noexcept;
+    // While paused: shows the next or the previous picture. Sound follows on play(). Main thread
+    // only.
+    void step_forward() noexcept;
+    void step_backward() noexcept;
     void set_speed(double speed) noexcept;
     // Makes the decoder deliver CPU-backed frames when the renderer cannot import GPU textures.
     void disable_zero_copy() noexcept {
@@ -167,6 +171,10 @@ public:
     // active ASS/SRT events into a GPU-ready overlay at native display dimensions.
     [[nodiscard]] const sub::SubtitleOverlay* update_subtitles(uint32_t display_w,
                                                                uint32_t display_h) noexcept;
+
+    // Draws the subtitles of the current moment at another size, for a screenshot. Main/Render
+    // thread only.
+    void draw_subtitles(uint32_t width, uint32_t height, sub::SubtitleOverlay& out) noexcept;
 
     [[nodiscard]] bool is_open() const noexcept { return open_.load(std::memory_order_acquire); }
     [[nodiscard]] bool is_paused() const noexcept { return paused_.load(std::memory_order_acquire); }
@@ -317,6 +325,10 @@ private:
 
     // Main/render thread only.
     uint64_t presented_epoch_{kNoEpoch};
+    int64_t presented_pts_ns_{demux::kNoPtsNs};
+    bool step_requested_{false};
+    // The picture reached by single steps, ahead of the sound.
+    std::atomic<int64_t> stepped_to_ns_{demux::kNoPtsNs};
     sync::WallClock wall_clock_{}; // Master clock for files without an audio stream
 
     std::thread demux_thread_{};

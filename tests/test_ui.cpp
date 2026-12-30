@@ -612,3 +612,170 @@ TEST_CASE("The sound panel changes the equalizer", "[ui]") {
     }
     REQUIRE(folder.settings().find("eq_62=12\n") != std::string::npos);
 }
+
+TEST_CASE("The seek bar shows small pictures", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    REQUIRE_FALSE(ui.app.ui().has_thumbnail());
+    ui.move(ui.width() * 0.6f, ui.seek_y());
+    REQUIRE(ui.run_until([&] { return ui.app.ui().has_thumbnail(); }));
+    ui.frames(5);
+    (void)ui.shot("25_seek_preview");
+    ui.move(70, ui.seek_y());
+    ui.frames(20);
+    (void)ui.shot("26_seek_preview_edge");
+    ui.open(anime());
+    REQUIRE_FALSE(ui.app.ui().has_thumbnail());
+}
+
+TEST_CASE("Aspect ratio, zoom, single steps and a repeated section", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    auto& session = ui.app.session();
+    ui.move(500, 300);
+
+    ui.key(SDLK_R); // 16:9
+    ui.key(SDLK_R); // 4:3
+    ui.frames(3);
+    const uint32_t height = ui.app.renderer().video_area_height();
+    REQUIRE(ui.app.renderer().video_area_width() ==
+            Catch::Approx(static_cast<double>(height) * 4.0 / 3.0).margin(2.0));
+    (void)ui.shot("27_aspect");
+    ui.key(SDLK_MINUS, SDL_KMOD_LCTRL);
+    ui.key(SDLK_MINUS, SDL_KMOD_LCTRL);
+    ui.frames(3);
+    REQUIRE(ui.app.renderer().video_area_height() == Catch::Approx(height * 0.8).margin(2.0));
+    ui.key(SDLK_0, SDL_KMOD_LCTRL);
+    ui.app.run_command({koyuki::app::Command::SetAspect, 0.0});
+
+    ui.key(SDLK_HOME);
+    REQUIRE(ui.run_until([&] { return ui.position_s() > 1.0; }));
+    ui.key(SDLK_PERIOD);
+    REQUIRE(session.state() == PlayerState::Paused);
+    ui.frames(20);
+    const double paused_at = ui.position_s();
+    ui.key(SDLK_PERIOD);
+    ui.frames(20);
+    const double stepped = ui.position_s() - paused_at;
+    REQUIRE((stepped > 0.01 && stepped < 0.06));
+    ui.key(SDLK_COMMA);
+    ui.frames(20);
+    REQUIRE(ui.position_s() < paused_at + stepped);
+
+    ui.key(SDLK_SPACE);
+    const double start = ui.position_s();
+    ui.key(SDLK_B);
+    REQUIRE(ui.run_until([&] { return ui.position_s() > start + 0.8; }));
+    ui.key(SDLK_B);
+    const double end = static_cast<double>(session.repeat_end_ns()) / 1e9;
+    (void)ui.shot("28_repeat");
+    int rounds = 0;
+    double before = ui.position_s();
+    const uint64_t begin = SDL_GetTicks();
+    while (SDL_GetTicks() - begin < 3000) {
+        ui.frames(1);
+        const double now = ui.position_s();
+        REQUIRE((now > start - 0.1 && now < end + 0.1));
+        rounds += now < before - 0.3 ? 1 : 0;
+        before = now;
+    }
+    REQUIRE(rounds >= 2);
+    ui.key(SDLK_B);
+    REQUIRE(ui.run_until([&] { return ui.position_s() > end + 0.3; }));
+}
+
+TEST_CASE("Screenshots are saved with subtitles", "[ui]") {
+    const std::filesystem::path shots = std::filesystem::temp_directory_path() / "koyuki_ui_saved";
+    std::filesystem::remove_all(shots);
+    const ConfigFolder folder("screenshot_folder=" + koyuki::app::path_to_utf8(shots) + "\n");
+    const auto count = [&shots] {
+        std::error_code ignored;
+        return std::distance(std::filesystem::directory_iterator(shots, ignored), {});
+    };
+    {
+        Driver ui(folder.config());
+        ui.key(SDLK_S, SDL_KMOD_LSHIFT);
+        ui.frames(5);
+        REQUIRE_FALSE(std::filesystem::exists(shots));
+        ui.open(anime());
+        REQUIRE(ui.run_until([&] { return ui.position_s() > 1.0; }));
+        ui.key(SDLK_SPACE);
+        ui.key(SDLK_S, SDL_KMOD_LSHIFT);
+        REQUIRE(ui.run_until([&] { return count() == 1; }));
+        ui.frames(30);
+        ui.move(500, 300);
+        (void)ui.shot("29_screenshot_saved");
+    }
+    const std::filesystem::path copy =
+        std::filesystem::path(KOYUKI_UI_SHOTS_DIR) / "30_screenshot_itself.png";
+    std::filesystem::copy_file(std::filesystem::directory_iterator(shots)->path(),
+                               copy,
+                               std::filesystem::copy_options::overwrite_existing);
+    REQUIRE(std::filesystem::file_size(copy) > 1000);
+    std::filesystem::remove_all(shots);
+}
+
+TEST_CASE("The settings window changes settings and keys", "[ui]") {
+    const ConfigFolder folder;
+    {
+        Driver ui(folder.config());
+        ui.open(anime());
+        REQUIRE(ui.wait_for_picture());
+        ui.click(ui.width() - 169.0f, ui.buttons_y());
+        ui.frames(20);
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Settings");
+        REQUIRE(panel != nullptr);
+        const ImVec2 at = panel->Pos;
+        (void)ui.shot("31_settings_general");
+        // Tabs are looked up by name, so their widths do not matter.
+        const auto open_tab = [&](const char* name) {
+            const ImGuiTabBar* bar = nullptr;
+            ImGuiContext& context = *ImGui::GetCurrentContext();
+            for (int i = 0; i < context.TabBars.GetMapSize(); ++i) {
+                bar = context.TabBars.TryGetMapData(i) != nullptr ? context.TabBars.TryGetMapData(i)
+                                                                  : bar;
+            }
+            REQUIRE(bar != nullptr);
+            for (const ImGuiTabItem& tab : bar->Tabs) {
+                if (std::string(ImGui::TabBarGetTabName(const_cast<ImGuiTabBar*>(bar),
+                                                        const_cast<ImGuiTabItem*>(&tab))) == name) {
+                    ui.click(bar->BarRect.Min.x + tab.Offset + tab.Width * 0.5f,
+                             bar->BarRect.GetCenter().y);
+                    ui.move(at.x + 320.0f, at.y + 490.0f);
+                    ui.frames(10);
+                    return;
+                }
+            }
+            FAIL("no such tab: " << name);
+        };
+        open_tab("Video");
+        (void)ui.shot("32_settings_video");
+        open_tab("Audio");
+        (void)ui.shot("33_settings_audio");
+        open_tab("Subtitles");
+        (void)ui.shot("34_settings_subtitles");
+        open_tab("Keys");
+        (void)ui.shot("35_settings_keys");
+
+        // The first row is "Open file". Give it the key of "Play / pause".
+        ui.click(at.x + 480.0f, at.y + 133.0f);
+        REQUIRE(ui.app.ui().waiting_for_key() == koyuki::app::Command::OpenFile);
+        (void)ui.shot("36_settings_new_key");
+        ui.key(SDLK_ESCAPE);
+        REQUIRE_FALSE(ui.app.ui().waiting_for_key().has_value());
+        ui.click(at.x + 480.0f, at.y + 133.0f);
+        ui.key(SDLK_SPACE);
+        REQUIRE(ui.app.session().state() == PlayerState::Playing);
+        REQUIRE(ui.app.settings().keys.text(koyuki::app::Command::OpenFile) == "Space");
+        REQUIRE(ui.app.settings().keys.text(koyuki::app::Command::PlayPause).empty());
+        ui.key(SDLK_ESCAPE);
+        ui.frames(3);
+        ui.key(SDLK_P, SDL_KMOD_LCTRL);
+    }
+    REQUIRE(folder.settings().find("key.open_file=Space\n") != std::string::npos);
+    REQUIRE(folder.settings().find("key.play_pause=\n") != std::string::npos);
+}

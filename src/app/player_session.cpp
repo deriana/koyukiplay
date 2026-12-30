@@ -36,6 +36,8 @@ void PlayerSession::release_and_close() {
         release_();
     }
     engine_.close();
+    repeat_start_ns_ = demux::kNoPtsNs;
+    repeat_end_ns_ = demux::kNoPtsNs;
     scrubbing_ = false;
     scrub_pending_ = false;
 }
@@ -119,6 +121,38 @@ void PlayerSession::seek_relative_ns(int64_t delta_ns) {
     }
 }
 
+void PlayerSession::step(bool forward) {
+    if (!has_media() || (forward && state_ == PlayerState::Ended)) {
+        return;
+    }
+    pause();
+    if (forward) {
+        engine_.step_forward();
+    } else {
+        engine_.step_backward();
+        state_ = PlayerState::Paused;
+    }
+}
+
+void PlayerSession::mark_repeat() {
+    if (!has_media()) {
+        return;
+    }
+    const int64_t now_ns = engine_.stats().position_ns;
+    constexpr int64_t kShortestNs = 200000000;
+    if (repeat_start_ns_ == demux::kNoPtsNs) {
+        repeat_start_ns_ = now_ns;
+    } else if (repeat_end_ns_ != demux::kNoPtsNs) {
+        repeat_start_ns_ = demux::kNoPtsNs;
+        repeat_end_ns_ = demux::kNoPtsNs;
+    } else if (now_ns >= repeat_start_ns_ + kShortestNs) {
+        repeat_end_ns_ = now_ns;
+        seek_ns(repeat_start_ns_);
+    } else {
+        repeat_start_ns_ = now_ns; // Went back before the start, so mark it again.
+    }
+}
+
 void PlayerSession::scrub_ns(int64_t target_ns) {
     if (!has_media()) {
         return;
@@ -153,6 +187,11 @@ void PlayerSession::update() {
             scrub_pending_ = false;
             engine_.seek_ns(scrub_target_ns_);
         }
+        return;
+    }
+    if (state_ == PlayerState::Playing && repeat_end_ns_ != demux::kNoPtsNs &&
+        (engine_.is_eof() || engine_.stats().position_ns >= repeat_end_ns_)) {
+        engine_.seek_ns(repeat_start_ns_);
         return;
     }
     if (state_ == PlayerState::Playing && engine_.is_eof()) {

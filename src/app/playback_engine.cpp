@@ -151,6 +151,9 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
     clock_.reset(info.start_ns);
     wall_clock_ = sync::WallClock{};
     presented_epoch_ = kNoEpoch;
+    presented_pts_ns_ = demux::kNoPtsNs;
+    step_requested_ = false;
+    stepped_to_ns_.store(demux::kNoPtsNs, std::memory_order_release);
 
     // Initialize libass subtitle renderer and register embedded MKV font attachments.
     if (subtitles_enabled_ && !info.subtitle_tracks.empty()) {
@@ -274,6 +277,10 @@ void PlaybackEngine::close() noexcept {
 }
 
 void PlaybackEngine::play() noexcept {
+    if (const int64_t stepped = stepped_to_ns_.load(std::memory_order_acquire);
+        stepped != demux::kNoPtsNs) {
+        seek_ns(stepped); // The sound is still where the steps began.
+    }
     wall_clock_.set_paused(false, steady_now_ns());
     paused_.store(false, std::memory_order_release);
 }
@@ -291,6 +298,29 @@ void PlaybackEngine::toggle_pause() noexcept {
     }
 }
 
+void PlaybackEngine::step_forward() noexcept {
+    if (!has_video_ || video_is_still_ || !is_paused() || is_seeking()) {
+        return;
+    }
+    // The demuxer stops once the sound that is not being played has filled its queue.
+    constexpr int64_t kFarAheadNs = 2000000000;
+    const uint64_t epoch = seek_epoch_.load(std::memory_order_acquire);
+    if (has_audio_ && audio_clock_epoch_.load(std::memory_order_acquire) == epoch &&
+        presented_pts_ns_ - clock_.now_ns() > kFarAheadNs) {
+        seek_ns(presented_pts_ns_);
+    }
+    step_requested_ = true;
+}
+
+void PlaybackEngine::step_backward() noexcept {
+    if (!has_video_ || video_is_still_ || !is_paused() || is_seeking()) {
+        return;
+    }
+    const double fps = media_source_.info().fps;
+    const auto frame_ns = static_cast<int64_t>(1e9 / (fps > 1.0 ? fps : 25.0));
+    seek_ns(presented_pts_ns_ - frame_ns / 2); // Shows the picture that covers this moment.
+}
+
 bool PlaybackEngine::seek_pending() const noexcept {
     // Order matters: the demuxer raises seek_in_flight_ before it clears seek_requested_.
     return seek_requested_.load(std::memory_order_acquire) ||
@@ -300,6 +330,10 @@ bool PlaybackEngine::seek_pending() const noexcept {
 int64_t PlaybackEngine::playback_time_ns() const noexcept {
     if (seek_pending()) {
         return pending_seek_ns_.load(std::memory_order_acquire);
+    }
+    if (const int64_t stepped = stepped_to_ns_.load(std::memory_order_acquire);
+        stepped != demux::kNoPtsNs) {
+        return stepped;
     }
     const uint64_t epoch = seek_epoch_.load(std::memory_order_acquire);
     if (has_audio_ && audio_clock_epoch_.load(std::memory_order_acquire) == epoch) {
@@ -347,6 +381,8 @@ void PlaybackEngine::seek_ns(int64_t target_ns) noexcept {
         clamped = std::min(clamped, first + info.duration_ns);
     }
 
+    stepped_to_ns_.store(demux::kNoPtsNs, std::memory_order_release);
+    step_requested_ = false;
     pending_seek_ns_.store(clamped, std::memory_order_release);
     seek_requested_.store(true, std::memory_order_release);
 
@@ -564,6 +600,9 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
         if (!pending_video_frame_) {
             uint32_t slot_idx = 0;
             if (!ready_video_slots_.try_pop(slot_idx)) {
+                if (video_eof_.load(std::memory_order_acquire)) {
+                    step_requested_ = false; // There is no next picture.
+                }
                 return {};
             }
             pending_video_frame_ = std::move(video_slots_[slot_idx]);
@@ -590,8 +629,18 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
              pts_ns <= seek_target_ns_.load(std::memory_order_acquire) +
                            sync::AvSynchronizer::kSyncToleranceNs)) {
             presented_epoch_ = frame_epoch;
+            presented_pts_ns_ = pts_ns;
             wall_clock_.start(pts_ns, steady_now_ns());
             (void)sync_.evaluate(pts_ns, pts_ns);
+            pacer_.on_video_frame(pts_ns);
+            return std::move(pending_video_frame_);
+        }
+
+        if (paused && step_requested_) {
+            step_requested_ = false;
+            presented_pts_ns_ = pts_ns;
+            stepped_to_ns_.store(pts_ns, std::memory_order_release);
+            wall_clock_.start(pts_ns, steady_now_ns());
             pacer_.on_video_frame(pts_ns);
             return std::move(pending_video_frame_);
         }
@@ -612,6 +661,7 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
             case sync::SyncAction::Present:
             case sync::SyncAction::PresentImmediate:
                 presented_epoch_ = frame_epoch;
+                presented_pts_ns_ = pts_ns;
                 pacer_.on_video_frame(pts_ns);
                 return std::move(pending_video_frame_);
         }
@@ -712,6 +762,19 @@ const sub::SubtitleOverlay* PlaybackEngine::update_subtitles(uint32_t display_w,
     const int64_t delay_ns = subtitle_delay_ns_.load(std::memory_order_acquire);
     (void)ass_renderer_.render(playback_time_ns() - delay_ns, display_w, display_h, subtitle_overlay_);
     return subtitle_overlay_.has_content ? &subtitle_overlay_ : nullptr;
+}
+
+void PlaybackEngine::draw_subtitles(uint32_t width,
+                                    uint32_t height,
+                                    sub::SubtitleOverlay& out) noexcept {
+    if (!open_.load(std::memory_order_acquire) || !subtitles_enabled_ ||
+        !ass_renderer_.is_initialized()) {
+        return;
+    }
+    const int64_t delay_ns = subtitle_delay_ns_.load(std::memory_order_acquire);
+    (void)ass_renderer_.render(playback_time_ns() - delay_ns, width, height, out);
+    // libass only reports what changed since the last call, so the one on screen starts anew.
+    subtitle_overlay_.width = 0;
 }
 
 bool PlaybackEngine::is_eof() const noexcept {

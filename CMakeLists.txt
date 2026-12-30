@@ -363,6 +363,10 @@ if(KOYUKI_BUILD_APP)
         src/app/playlist.cpp
         src/app/history.hpp
         src/app/history.cpp
+        src/app/thumbnailer.hpp
+        src/app/thumbnailer.cpp
+        src/app/screenshot.hpp
+        src/app/screenshot.cpp
         src/app/file_types.hpp
         src/app/file_types.cpp
         src/app/file_dialog.hpp
@@ -388,8 +392,10 @@ if(KOYUKI_BUILD_APP)
         src/app/ui/player_ui.cpp
         src/app/ui/control_bar.cpp
         src/app/ui/menus.cpp
+        src/app/ui/panels.hpp
         src/app/ui/panels.cpp
         src/app/ui/playlist_panel.cpp
+        src/app/ui/settings_panel.cpp
     )
     add_library(koyuki::player ALIAS koyuki_player)
     target_link_libraries(koyuki_player

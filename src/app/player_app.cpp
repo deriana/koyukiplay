@@ -236,6 +236,8 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
                           .playlist = playlist_,
                           .history = history_,
                           .settings = settings_,
+                          .aspect = aspect_,
+                          .zoom = zoom_,
                           .fullscreen = is_fullscreen(),
                           .statistics_visible = hud_.is_visible()};
     ui_.draw(view, actions_);
@@ -254,6 +256,8 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
     video_view.inset_top = static_cast<uint32_t>(insets.top * density.y + 0.5f);
     video_view.inset_right = static_cast<uint32_t>(insets.right * density.x + 0.5f);
     video_view.inset_bottom = static_cast<uint32_t>(insets.bottom * density.y + 0.5f);
+    video_view.aspect = ui::kAspects[aspect_].ratio;
+    video_view.zoom = zoom_;
     renderer_.set_video_view(video_view);
 }
 
@@ -302,6 +306,16 @@ bool PlayerApp::run_frame() {
         frame = std::move(held_frame_);
     }
     held_frame_.reset();
+    if (frame) {
+        sample_aspect_ = frame->sample_aspect;
+    }
+    if (thumbnail_expected_) {
+        if (const auto thumbnail = thumbnailer_.take()) {
+            thumbnail_expected_ = false;
+            ui_.set_thumbnail(*thumbnail);
+        }
+    }
+    report_screenshot();
 
     const uint32_t subtitle_w = std::max(renderer_.video_area_width(), 1u);
     const uint32_t subtitle_h = std::max(renderer_.video_area_height(), 1u);

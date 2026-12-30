@@ -352,6 +352,9 @@ if(KOYUKI_BUILD_APP)
             koyuki_warnings
             ${_koyuki_sdl3_target}
     )
+    if(WIN32)
+        target_sources(koyukiplay PRIVATE assets/logo/koyukiplay.rc)
+    endif()
     koyuki_copy_runtime_dlls(koyukiplay)
 endif()
 

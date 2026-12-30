@@ -1,3 +1,5 @@
+<img src="assets/logo/koyukiplay.svg" width="96" alt="">
+
 # KoyukiPlay (`koyukiplay`)
 
 A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, designed for local high-bit-depth movies, anime, and lossless audio (MKV/MP4/FLAC, 8/10-bit H.264/HEVC/AV1, HDR10/HLG, Hi10P fallback, complex ASS/SSA & SRT subtitles, optional GPU CAS & Anime upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., `nahiwatch`).

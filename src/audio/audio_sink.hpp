@@ -4,6 +4,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string_view>
 
 namespace koyuki::audio {
 
@@ -19,7 +21,7 @@ using AudioRenderCallback = void (*)(float* interleaved_out,
                                      uint32_t channels,
                                      void* user_data) noexcept;
 
-// Cross-platform audio output HAL (Phase 1 bootstrap via miniaudio; Phase 4 native WASAPI/PipeWire).
+// Cross-platform audio output HAL (Windows: Native WASAPI; Linux: PipeWire/ALSA).
 class IAudioSink {
 public:
     virtual ~IAudioSink() = default;
@@ -34,6 +36,9 @@ public:
     [[nodiscard]] virtual bool is_running() const noexcept = 0;
     [[nodiscard]] virtual AudioSpec spec() const noexcept = 0;
     [[nodiscard]] virtual int64_t hardware_latency_ns() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view backend_name() const noexcept = 0;
 };
+
+[[nodiscard]] std::unique_ptr<IAudioSink> create_native_audio_sink();
 
 } // namespace koyuki::audio

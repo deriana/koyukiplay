@@ -51,6 +51,7 @@ public:
 
     [[nodiscard]] AudioSpec spec() const noexcept override { return spec_; }
     [[nodiscard]] int64_t hardware_latency_ns() const noexcept override { return 0; }
+    [[nodiscard]] std::string_view backend_name() const noexcept override { return "NullAudio"; }
 
     // Drives one simulated audio callback block of `frames` frames.
     void pump_frames(size_t frames) noexcept {

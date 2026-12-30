@@ -1,0 +1,342 @@
+#include "app/player_app.hpp"
+
+#include "core/logger.hpp"
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_vulkan.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+#include <algorithm>
+#include <chrono>
+
+namespace koyuki::app {
+
+namespace {
+
+constexpr int64_t kNsPerSec = 1'000'000'000LL;
+
+[[nodiscard]] int64_t steady_now_ns() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+}
+
+} // namespace
+
+PlayerApp::SdlLibrary::~SdlLibrary() noexcept {
+    if (ok) {
+        SDL_Quit();
+    }
+}
+
+PlayerApp::PlayerApp(std::unique_ptr<audio::IAudioSink> audio_sink)
+    : session_(std::move(audio_sink)) {}
+
+PlayerApp::~PlayerApp() noexcept {
+    session_.stop();
+    renderer_.shutdown();
+}
+
+core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
+    config_ = std::move(config);
+
+    sdl_.ok = SDL_Init(SDL_INIT_VIDEO);
+    if (!sdl_.ok) {
+        core::Logger::error("app", SDL_GetError());
+        return core::Error{core::ErrorCode::InternalError, "SDL could not start"};
+    }
+
+    // Vulkan has to run on the GPU that decodes, or decoded textures cannot be shared.
+    decode::AdapterLuid decoder_luid{};
+    if (!config_.force_software_decode) {
+        decode::HwContext probe;
+        if (probe.initialize().is_ok()) {
+            decoder_luid = probe.adapter_luid();
+        }
+    }
+
+    window_.reset(SDL_CreateWindow(
+        "KoyukiPlay",
+        1280,
+        720,
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
+    if (!window_) {
+        core::Logger::error("app", SDL_GetError());
+        return core::Error{core::ErrorCode::InternalError, "The window could not be created"};
+    }
+
+    // Smaller than this, the controls no longer fit.
+    SDL_SetWindowMinimumSize(window_.get(), 480, 270);
+
+    gpu::VulkanInitConfig vulkan_config{};
+    vulkan_config.window = window_.get();
+    vulkan_config.preferred_luid = decoder_luid;
+    if (auto res = renderer_.initialize(vulkan_config); res.is_err()) {
+        core::Logger::error("app", res.error().message);
+        return core::Error{core::ErrorCode::Unsupported,
+                           "This computer has no graphics driver with Vulkan 1.3",
+                           res.error().native_code};
+    }
+    ui_ready_ = renderer_.init_imgui(window_.get()).is_ok();
+    if (!ui_ready_) {
+        core::Logger::warn("app", "Dear ImGui is unavailable; only the keyboard works");
+    }
+
+    PlaybackOptions options{};
+    options.enable_hw_decode = !config_.force_software_decode;
+    options.prefer_zero_copy = renderer_.d3d11_interop_supported();
+    session_.set_playback_options(options);
+    session_.set_release_pictures([this]() { release_pictures(); });
+
+    fps_window_start_ms_ = SDL_GetTicks();
+    last_input_ms_ = fps_window_start_ms_;
+    return core::Result<void>::ok();
+}
+
+void PlayerApp::release_pictures() noexcept {
+    renderer_.clear_picture();
+    held_frame_.reset();
+    for (FrameHandle& frame : in_flight_frames_) {
+        frame.reset();
+    }
+}
+
+void PlayerApp::open_file(const std::string& utf8_path) {
+    if (session_.open(utf8_path)) {
+        update_display_rate();
+        if (!window_fitted_) {
+            window_fitted_ = true;
+            fit_window_to_video();
+        }
+    }
+    update_title();
+}
+
+void PlayerApp::fit_window_to_video() {
+    const demux::MediaInfo& info = session_.media_info();
+    if (info.width <= 0 || info.height <= 0) {
+        return;
+    }
+    const double scale = std::min({1.0,
+                                   1280.0 / static_cast<double>(info.width),
+                                   720.0 / static_cast<double>(info.height)});
+    SDL_SetWindowSize(window_.get(),
+                      std::max(static_cast<int>(info.width * scale + 0.5), 1),
+                      std::max(static_cast<int>(info.height * scale + 0.5), 1));
+}
+
+void PlayerApp::update_display_rate() {
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window_.get());
+    if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display);
+        mode != nullptr && mode->refresh_rate > 0.0f) {
+        session_.engine().configure_display_hz(static_cast<double>(mode->refresh_rate));
+    }
+}
+
+void PlayerApp::update_title() {
+    std::string title =
+        session_.has_media() ? session_.filename() + " - KoyukiPlay" : std::string("KoyukiPlay");
+    if (title != title_) {
+        title_ = std::move(title);
+        SDL_SetWindowTitle(window_.get(), title_.c_str());
+    }
+}
+
+void PlayerApp::toggle_fullscreen() {
+    const bool fullscreen = (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN) != 0;
+    SDL_SetWindowFullscreen(window_.get(), !fullscreen);
+    renderer_.notify_resize(0, 0);
+}
+
+void PlayerApp::handle_key(const SDL_KeyboardEvent& key) {
+    PlaybackEngine& engine = session_.engine();
+    const int64_t step = (key.mod & SDL_KMOD_SHIFT) != 0 ? 1 : 5;
+
+    switch (key.key) {
+        case SDLK_Q:
+            running_ = false;
+            break;
+        case SDLK_ESCAPE:
+            if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN) != 0) {
+                toggle_fullscreen();
+            }
+            break;
+        case SDLK_SPACE:
+            session_.toggle_pause();
+            break;
+        case SDLK_LEFT:
+            session_.seek_relative_ns(-step * kNsPerSec);
+            break;
+        case SDLK_RIGHT:
+            session_.seek_relative_ns(step * kNsPerSec);
+            break;
+        case SDLK_PAGEUP:
+            (void)engine.next_chapter();
+            break;
+        case SDLK_PAGEDOWN:
+            (void)engine.previous_chapter();
+            break;
+        case SDLK_A:
+            engine.cycle_audio_track();
+            break;
+        case SDLK_S:
+            engine.cycle_subtitle_track();
+            break;
+        case SDLK_V:
+            renderer_.cycle_shader_mode();
+            break;
+        case SDLK_N:
+            engine.toggle_night_mode();
+            break;
+        case SDLK_T:
+            engine.toggle_temporal_interpolation();
+            break;
+        case SDLK_F:
+            toggle_fullscreen();
+            break;
+        case SDLK_I:
+            hud_.toggle();
+            break;
+        case SDLK_LEFTBRACKET:
+            engine.set_speed(engine.stats().speed - 0.25);
+            break;
+        case SDLK_RIGHTBRACKET:
+            engine.set_speed(engine.stats().speed + 0.25);
+            break;
+        default:
+            break;
+    }
+}
+
+void PlayerApp::process_event(const SDL_Event& event) {
+    if (ui_ready_) {
+        ImGui_ImplSDL3_ProcessEvent(&event);
+    }
+
+    switch (event.type) {
+        case SDL_EVENT_QUIT:
+            running_ = false;
+            break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_RESIZED:
+            renderer_.notify_resize(static_cast<uint32_t>(event.window.data1),
+                                    static_cast<uint32_t>(event.window.data2));
+            break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+            update_display_rate();
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            handle_key(event.key);
+            break;
+        default:
+            break;
+    }
+    if (event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_CLIPBOARD_UPDATE) {
+        last_input_ms_ = SDL_GetTicks();
+    }
+}
+
+void PlayerApp::build_ui(const PlaybackStats& stats) {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    if (config_.before_ui_frame) {
+        config_.before_ui_frame();
+    }
+    ImGui::NewFrame();
+    hud_.draw(session_.filename(),
+              session_.media_info(),
+              stats,
+              renderer_.telemetry(),
+              render_fps_);
+    ImGui::Render();
+}
+
+void PlayerApp::record_ui(void* vk_command_buffer, void* /*user_data*/) {
+    ImDrawData* draw_data = ImGui::GetDrawData();
+    if (draw_data != nullptr && draw_data->CmdListsCount > 0) {
+        ImGui_ImplVulkan_RenderDrawData(draw_data, static_cast<VkCommandBuffer>(vk_command_buffer));
+    }
+}
+
+bool PlayerApp::run_frame() {
+    // Nothing moves while no video plays, so wait for input instead of redrawing at full rate.
+    constexpr uint64_t kIdleAfterMs = 1000;
+    if (session_.state() != PlayerState::Playing &&
+        SDL_GetTicks() - last_input_ms_ > kIdleAfterMs) {
+        (void)SDL_WaitEventTimeout(nullptr, 50);
+    }
+    SDL_Event event{};
+    while (SDL_PollEvent(&event)) {
+        process_event(event);
+    }
+    if (!running_) {
+        return false;
+    }
+
+    PlaybackEngine& engine = session_.engine();
+    engine.on_display_tick(steady_now_ns());
+    session_.update();
+
+    FrameHandle frame = engine.poll_video_frame();
+    if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_MINIMIZED) != 0) {
+        // There is no vsync to wait for, so this loop would otherwise use a whole CPU core.
+        if (frame) {
+            held_frame_ = std::move(frame);
+        }
+        SDL_Delay(10);
+        return true;
+    }
+    if (!frame) {
+        frame = std::move(held_frame_);
+    }
+    held_frame_.reset();
+
+    const uint32_t subtitle_w = std::max(renderer_.video_area_width(), 1u);
+    const uint32_t subtitle_h = std::max(renderer_.video_area_height(), 1u);
+    const auto* subtitles = engine.update_subtitles(subtitle_w, subtitle_h);
+    const float blend_alpha = engine.compute_blend_alpha();
+
+    if (ui_ready_) {
+        build_ui(engine.stats());
+    }
+    auto res = renderer_.render_frame(frame ? frame.get() : nullptr,
+                                      subtitles,
+                                      blend_alpha,
+                                      ui_ready_ ? &PlayerApp::record_ui : nullptr,
+                                      nullptr);
+    if (res.is_err()) {
+        core::Logger::error("gpu.vk", res.error().message);
+    }
+    if (!renderer_.d3d11_interop_supported()) {
+        engine.disable_zero_copy();
+    }
+    if (res.is_err() || renderer_.swapchain_width() == 0) {
+        SDL_Delay(10); // Nothing was presented, so nothing waited for vsync.
+    }
+
+    in_flight_frames_[in_flight_index_] = std::move(frame);
+    in_flight_index_ = (in_flight_index_ + 1u) % in_flight_frames_.size();
+
+    ++fps_frames_;
+    const uint64_t now_ms = SDL_GetTicks();
+    if (now_ms - fps_window_start_ms_ >= 500) {
+        render_fps_ = (static_cast<double>(fps_frames_) * 1000.0) /
+                      static_cast<double>(now_ms - fps_window_start_ms_);
+        fps_frames_ = 0;
+        fps_window_start_ms_ = now_ms;
+        update_title();
+    }
+    return true;
+}
+
+void PlayerApp::run() {
+    while (run_frame()) {
+    }
+}
+
+} // namespace koyuki::app

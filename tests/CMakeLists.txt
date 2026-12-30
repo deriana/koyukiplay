@@ -167,6 +167,28 @@ target_compile_definitions(test_regressions
 koyuki_copy_runtime_dlls(test_regressions)
 catch_discover_tests(test_regressions)
 
+if(TARGET koyuki::player)
+    foreach(_test test_player test_ui)
+        add_executable(${_test} ${_test}.cpp)
+        add_dependencies(${_test} koyuki_regression_media_files)
+        target_link_libraries(${_test}
+            PRIVATE
+                koyuki::player
+                Catch2::Catch2WithMain
+                koyuki_warnings
+        )
+        target_compile_definitions(${_test}
+            PRIVATE
+                KOYUKI_REGRESSION_MEDIA_DIR="${KOYUKI_REGRESSION_MEDIA_DIR}"
+                KOYUKI_UI_SHOTS_DIR="${CMAKE_CURRENT_BINARY_DIR}/ui_shots"
+        )
+        koyuki_copy_runtime_dlls(${_test})
+    endforeach()
+    catch_discover_tests(test_player)
+    # Windows of parallel runs would cover each other and compete for the GPU.
+    catch_discover_tests(test_ui PROPERTIES LABELS ui RUN_SERIAL ON)
+endif()
+
 if(TARGET koyuki::shared)
     add_executable(test_c_api test_c_api.cpp)
     target_link_libraries(test_c_api

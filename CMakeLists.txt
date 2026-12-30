@@ -339,21 +339,41 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(KOYUKI_BUILD_APP)
-    add_executable(koyukiplay
-        src/app/main.cpp
+    # Everything except main(), so tests can drive the player.
+    add_library(koyuki_player STATIC
+        src/app/player_session.hpp
+        src/app/player_session.cpp
+        src/app/player_app.hpp
+        src/app/player_app.cpp
+        src/app/image_writer.hpp
+        src/app/image_writer.cpp
+        src/app/utf8_path.hpp
         src/app/telemetry_hud.hpp
         src/app/telemetry_hud.cpp
     )
-    target_link_libraries(koyukiplay
-        PRIVATE
+    add_library(koyuki::player ALIAS koyuki_player)
+    target_link_libraries(koyuki_player
+        PUBLIC
             koyuki::engine
             koyuki::gpu
             koyuki_imgui
-            koyuki_warnings
             ${_koyuki_sdl3_target}
+        PRIVATE
+            koyuki_warnings
+    )
+
+    add_executable(koyukiplay src/app/main.cpp)
+    target_link_libraries(koyukiplay
+        PRIVATE
+            koyuki::player
+            koyuki_warnings
     )
     if(WIN32)
         target_sources(koyukiplay PRIVATE assets/logo/koyukiplay.rc)
+        set_target_properties(koyukiplay PROPERTIES WIN32_EXECUTABLE ON)
+    endif()
+    if(MSVC)
+        target_link_options(koyukiplay PRIVATE /ENTRY:mainCRTStartup)
     endif()
     koyuki_copy_runtime_dlls(koyukiplay)
 endif()

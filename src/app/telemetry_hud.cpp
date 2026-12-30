@@ -4,8 +4,6 @@
 #pragma warning(push, 0)
 #endif
 #include <imgui.h>
-#include <imgui_impl_sdl3.h>
-#include <imgui_impl_vulkan.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -33,15 +31,11 @@ void format_time(int64_t ns, char* buf, size_t buf_size) noexcept {
 
 } // namespace
 
-void TelemetryHud::build_frame(std::string_view filename,
-                               const demux::MediaInfo& media_info,
-                               const PlaybackStats& st,
-                               const gpu::GpuTelemetry& gpu,
-                               double render_fps) const {
-    ImGui_ImplVulkan_NewFrame();
-    ImGui_ImplSDL3_NewFrame();
-    ImGui::NewFrame();
-
+void TelemetryHud::draw(std::string_view filename,
+                        const demux::MediaInfo& media_info,
+                        const PlaybackStats& st,
+                        const gpu::GpuTelemetry& gpu,
+                        double render_fps) const {
     if (visible_) {
         ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(370.0f, 0.0f), ImGuiCond_Always);
@@ -169,15 +163,6 @@ void TelemetryHud::build_frame(std::string_view filename,
                         gpu.validation_enabled ? "" : " (layers off)");
         }
         ImGui::End();
-    }
-
-    ImGui::Render();
-}
-
-void TelemetryHud::record_vulkan_draw_data(void* vk_command_buffer, void* /*user_data*/) {
-    ImDrawData* draw_data = ImGui::GetDrawData();
-    if (draw_data != nullptr && draw_data->CmdListsCount > 0) {
-        ImGui_ImplVulkan_RenderDrawData(draw_data, static_cast<VkCommandBuffer>(vk_command_buffer));
     }
 }
 

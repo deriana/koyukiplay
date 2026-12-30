@@ -90,6 +90,8 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
 
     has_video_ = media_source_.video_stream() != nullptr;
     has_audio_ = media_source_.audio_stream() != nullptr;
+    video_is_still_ = has_video_ && (media_source_.video_stream()->disposition &
+                                     AV_DISPOSITION_ATTACHED_PIC) != 0;
     subtitles_enabled_ = options.enable_subtitles;
 
     if (has_video_) {
@@ -480,6 +482,11 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
         return {};
     }
 
+    // Whatever is queued now belongs to the position being left.
+    if (seek_pending()) {
+        return {};
+    }
+
     const bool paused = paused_.load(std::memory_order_acquire);
     const uint64_t active_epoch = seek_epoch_.load(std::memory_order_acquire);
 
@@ -624,6 +631,12 @@ bool PlaybackEngine::is_eof() const noexcept {
            ready_video_slots_.empty() &&
            !pending_video_frame_ &&
            audio_ring_.empty();
+}
+
+bool PlaybackEngine::is_seeking() const noexcept {
+    return seek_pending() ||
+           (has_video_ && !video_is_still_ && !video_eof_.load(std::memory_order_acquire) &&
+            presented_epoch_ != seek_epoch_.load(std::memory_order_acquire));
 }
 
 PlaybackStats PlaybackEngine::stats() const noexcept {

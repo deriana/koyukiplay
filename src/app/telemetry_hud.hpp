@@ -14,13 +14,12 @@ public:
     void toggle() noexcept { visible_ = !visible_; }
     [[nodiscard]] bool is_visible() const noexcept { return visible_; }
 
-    void build_frame(std::string_view filename,
-                     const demux::MediaInfo& media_info,
-                     const PlaybackStats& playback_stats,
-                     const gpu::GpuTelemetry& gpu_telemetry,
-                     double render_fps) const;
-
-    static void record_vulkan_draw_data(void* vk_command_buffer, void* user_data);
+    // Call between ImGui::NewFrame() and ImGui::Render().
+    void draw(std::string_view filename,
+              const demux::MediaInfo& media_info,
+              const PlaybackStats& playback_stats,
+              const gpu::GpuTelemetry& gpu_telemetry,
+              double render_fps) const;
 
 private:
     bool visible_{false};

@@ -55,6 +55,13 @@ struct GpuTelemetry {
     bool d3d11_interop_supported{false};
 };
 
+// Tightly packed 8-bit RGBA pixels, top row first.
+struct RgbaImage {
+    uint32_t width{0};
+    uint32_t height{0};
+    std::vector<uint8_t> pixels{};
+};
+
 // Callback invoked inside Vulkan 1.3 dynamic rendering pass to draw Dear ImGui overlay.
 using OverlayRecordCallback = void (*)(void* vk_command_buffer, void* user_data);
 
@@ -79,6 +86,9 @@ public:
     void shutdown_imgui() noexcept;
 
     void notify_resize(uint32_t width, uint32_t height) noexcept;
+    // Waits for the GPU, then forgets the current picture and every imported decoder texture. Call
+    // before closing the media file the pictures came from.
+    void clear_picture() noexcept;
     void set_shader_mode(ShaderMode mode) noexcept;
     void cycle_shader_mode() noexcept;
     [[nodiscard]] ShaderMode shader_mode() const noexcept;
@@ -102,6 +112,14 @@ public:
                                                           uint32_t out_w,
                                                           uint32_t out_h,
                                                           ShaderMode mode);
+
+    // Copies the current picture at its own resolution, without subtitles, scaling or UI. Waits for
+    // the GPU.
+    [[nodiscard]] core::Result<RgbaImage> read_picture();
+    // Makes the next render_frame() keep a copy of everything it puts on screen.
+    void request_window_capture() noexcept;
+    // The requested copy; empty until that frame has been rendered.
+    [[nodiscard]] RgbaImage take_window_capture() noexcept;
 
     [[nodiscard]] bool is_initialized() const noexcept;
     // Turns false for good once importing a D3D11 texture fails.

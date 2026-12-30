@@ -142,6 +142,8 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return open_.load(std::memory_order_acquire); }
     [[nodiscard]] bool is_paused() const noexcept { return paused_.load(std::memory_order_acquire); }
     [[nodiscard]] bool is_eof() const noexcept;
+    // True until the first picture after the latest seek has been handed out. Main thread only.
+    [[nodiscard]] bool is_seeking() const noexcept;
     [[nodiscard]] const demux::MediaInfo& media_info() const noexcept { return media_source_.info(); }
     [[nodiscard]] PlaybackStats stats() const noexcept;
 
@@ -271,6 +273,7 @@ private:
 
     bool has_audio_{false};
     bool has_video_{false};
+    bool video_is_still_{false}; // Cover art: one picture that no seek brings back
 
     // Main/render thread only.
     uint64_t presented_epoch_{kNoEpoch};

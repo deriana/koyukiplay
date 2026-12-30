@@ -1,0 +1,198 @@
+#include "app/image_writer.hpp"
+#include "app/player_session.hpp"
+#include "app/utf8_path.hpp"
+#include "audio/silent_audio_sink.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+using koyuki::app::PlaybackOptions;
+using koyuki::app::PlayerSession;
+using koyuki::app::PlayerState;
+
+namespace {
+
+constexpr int64_t kNsPerSec = 1'000'000'000LL;
+
+std::string media(const char* name) {
+    return koyuki::app::path_to_utf8(std::filesystem::path(KOYUKI_REGRESSION_MEDIA_DIR) /
+                                     koyuki::app::path_from_utf8(name));
+}
+
+#define REQUIRE_MEDIA(name)                                                                        \
+    if (!std::filesystem::exists(media(name))) {                                                   \
+        SKIP("Regression media not generated (ffmpeg executable not found): " << (name));          \
+    }
+
+struct Session {
+    PlayerSession player{std::make_unique<koyuki::audio::SilentAudioSink>()};
+
+    Session() {
+        PlaybackOptions options{};
+        options.enable_hw_decode = false;
+        player.set_playback_options(options);
+    }
+
+    // Runs the render loop until `done` or five seconds have passed.
+    template <typename Done>
+    bool run_until(Done&& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            player.update();
+            if (auto frame = player.engine().poll_video_frame(); frame) {
+                last_pts_ns = frame->pts_ns;
+                ++pictures;
+            }
+            if (done()) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+
+    int64_t last_pts_ns{-1};
+    int pictures{0};
+};
+
+} // namespace
+
+TEST_CASE("The session starts empty and ignores playback commands", "[player]") {
+    Session s;
+    REQUIRE(s.player.state() == PlayerState::Empty);
+    s.player.play();
+    s.player.pause();
+    s.player.toggle_pause();
+    s.player.seek_ns(kNsPerSec);
+    s.player.seek_relative_ns(kNsPerSec);
+    s.player.scrub_ns(kNsPerSec);
+    s.player.end_scrub();
+    s.player.update();
+    REQUIRE(s.player.state() == PlayerState::Empty);
+    REQUIRE_FALSE(s.player.has_media());
+}
+
+TEST_CASE("Playback stops on the last picture and play starts over", "[player]") {
+    REQUIRE_MEDIA("video_only.mkv");
+    Session s;
+    REQUIRE(s.player.open(media("video_only.mkv")));
+    REQUIRE(s.player.state() == PlayerState::Playing);
+    s.player.seek_ns(4 * kNsPerSec + kNsPerSec / 2);
+    REQUIRE(s.run_until([&] { return s.player.state() == PlayerState::Ended; }));
+    REQUIRE(s.player.has_media());
+    REQUIRE(s.last_pts_ns > 4 * kNsPerSec + kNsPerSec / 2);
+
+    s.player.play();
+    REQUIRE(s.player.state() == PlayerState::Playing);
+    REQUIRE(s.run_until([&] { return s.last_pts_ns < kNsPerSec; }));
+
+    // Seeking away from the end keeps playing as well.
+    s.player.seek_ns(4 * kNsPerSec + kNsPerSec / 2);
+    REQUIRE(s.run_until([&] { return s.player.state() == PlayerState::Ended; }));
+    s.player.seek_ns(2 * kNsPerSec);
+    REQUIRE(s.player.state() == PlayerState::Playing);
+    REQUIRE(s.run_until([&] { return s.last_pts_ns < 3 * kNsPerSec; }));
+}
+
+TEST_CASE("A file that cannot be opened explains why and does not block the next one",
+          "[player]") {
+    REQUIRE_MEDIA("sync.mkv");
+    Session s;
+    int released = 0;
+    s.player.set_release_pictures([&] { ++released; });
+
+    REQUIRE_FALSE(s.player.open(media("does_not_exist.mkv")));
+    REQUIRE(s.player.state() == PlayerState::Failed);
+    REQUIRE(s.player.error_message() == "The file is missing or cannot be read.");
+
+    const std::string junk = media("not_a_video.mkv");
+    std::ofstream(koyuki::app::path_from_utf8(junk), std::ios::binary) << "plain text";
+    REQUIRE_FALSE(s.player.open(junk));
+    REQUIRE_FALSE(s.player.error_message().empty());
+    std::filesystem::remove(koyuki::app::path_from_utf8(junk));
+
+    REQUIRE(s.player.open(media("sync.mkv")));
+    REQUIRE(s.player.error_message().empty());
+    REQUIRE(s.player.filename() == "sync.mkv");
+    REQUIRE(released == 3);
+
+    s.player.stop();
+    REQUIRE(s.player.state() == PlayerState::Empty);
+    s.player.play();
+    REQUIRE(s.player.state() == PlayerState::Playing);
+}
+
+TEST_CASE("Twenty files can be opened one after another", "[player]") {
+    constexpr std::array<const char*, 5> kFiles = {
+        "sync.mkv", "video_only.mkv", "short_audio.mkv", "movtext.mp4", "late_audio.mkv"};
+    for (const char* name : kFiles) {
+        REQUIRE_MEDIA(name);
+    }
+    Session s;
+    for (int i = 0; i < 20; ++i) {
+        const int before = s.pictures;
+        REQUIRE(s.player.open(media(kFiles[static_cast<size_t>(i) % kFiles.size()])));
+        // Leave some files at once, some while playing, and some during a seek.
+        if (i % 3 != 0) {
+            REQUIRE(s.run_until([&] { return s.pictures > before + i % 4; }));
+        }
+        if (i % 4 == 1) {
+            s.player.seek_ns(kNsPerSec);
+        }
+    }
+    REQUIRE(s.player.state() == PlayerState::Playing);
+}
+
+TEST_CASE("Dragging the seek bar shows pictures and resumes at the release point", "[player]") {
+    REQUIRE_MEDIA("sync.mkv");
+    Session s;
+    REQUIRE(s.player.open(media("sync.mkv")));
+    REQUIRE(s.run_until([&] { return s.pictures > 3; }));
+
+    // Many more positions than can be decoded: some are skipped, none queue up.
+    for (int i = 0; i < 200; ++i) {
+        s.player.scrub_ns(kNsPerSec + i * 40'000'000LL);
+        s.player.update();
+        (void)s.player.engine().poll_video_frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    s.player.scrub_ns(3 * kNsPerSec);
+    REQUIRE(s.run_until([&] {
+        return s.last_pts_ns >= 3 * kNsPerSec - 20'000'000LL &&
+               s.last_pts_ns <= 3 * kNsPerSec + 20'000'000LL;
+    }));
+    REQUIRE(s.player.engine().is_paused());
+
+    s.player.end_scrub();
+    REQUIRE_FALSE(s.player.engine().is_paused());
+    REQUIRE(s.run_until([&] { return s.last_pts_ns > 3 * kNsPerSec + 200'000'000LL; }));
+
+    // A drag that starts while paused stays paused.
+    s.player.pause();
+    s.player.scrub_ns(5 * kNsPerSec);
+    s.player.end_scrub();
+    REQUIRE(s.player.state() == PlayerState::Paused);
+    REQUIRE(s.run_until([&] { return s.last_pts_ns >= 5 * kNsPerSec - 20'000'000LL; }));
+}
+
+TEST_CASE("PNG files survive a round trip through a Japanese file name", "[player]") {
+    const std::vector<uint8_t> rgba(16U * 9U * 4U, 0x7F);
+    const std::string path = media("\xE5\xB0\x8F\xE9\x9B\xAA.png");
+    REQUIRE(koyuki::app::write_png(path, rgba, 16, 9).is_ok());
+    REQUIRE(koyuki::app::utf8_filename(path) == "\xE5\xB0\x8F\xE9\x9B\xAA.png");
+    std::ifstream file(koyuki::app::path_from_utf8(path), std::ios::binary);
+    std::array<char, 8> signature{};
+    file.read(signature.data(), signature.size());
+    REQUIRE(std::string(signature.data() + 1, 3) == "PNG");
+    file.close();
+    std::filesystem::remove(koyuki::app::path_from_utf8(path));
+    REQUIRE(koyuki::app::write_png(path, {}, 16, 9).is_err());
+}

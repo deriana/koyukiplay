@@ -42,6 +42,7 @@
 #include <atomic>
 #include <cstring>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace koyuki::gpu {
@@ -166,6 +167,21 @@ struct ImportedD3D11Slot {
     return core::Error{core::ErrorCode::InternalError, msg, static_cast<int32_t>(res)};
 }
 
+// IEEE 754 half to an 8-bit colour channel; everything outside [0, 1] is clamped.
+[[nodiscard]] uint8_t half_to_unorm8(uint16_t half) noexcept {
+    const uint32_t exponent = (half >> 10U) & 0x1FU;
+    const uint32_t mantissa = half & 0x3FFU;
+    if ((half & 0x8000U) != 0 || exponent == 0) {
+        return 0; // Negative, zero, or far below 1/255
+    }
+    if (exponent >= 15U) {
+        return exponent == 31U && mantissa != 0 ? 0 : 255; // NaN, or at least 1.0
+    }
+    // value = (1024 + mantissa) * 2^(exponent - 25)
+    const uint32_t shift = 25U - exponent;
+    return static_cast<uint8_t>(((1024U + mantissa) * 255U + (1U << (shift - 1U))) >> shift);
+}
+
 [[nodiscard]] uint32_t find_memory_type(VkPhysicalDevice phys,
                                         uint32_t type_filter,
                                         VkMemoryPropertyFlags properties) noexcept {
@@ -239,6 +255,9 @@ struct VulkanRenderer::Impl {
     bool d3d11_interop_supported{false};
     bool imgui_initialized{false};
     bool swapchain_dirty{false};
+    bool swapchain_readable{false};
+    bool capture_requested{false};
+    RgbaImage window_capture{};
 
     SDL_Window* window{nullptr};
     std::string adapter_name{};
@@ -411,8 +430,11 @@ struct VulkanRenderer::Impl {
         return core::Result<void>::ok();
     }
 
-    [[nodiscard]] core::Result<void> ensure_staging_buffer(StagingBuffer& buf,
-                                                           VkDeviceSize min_size) const {
+    [[nodiscard]] core::Result<void> ensure_staging_buffer(
+        StagingBuffer& buf,
+        VkDeviceSize min_size,
+        VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VkMemoryPropertyFlags preferred = 0) const {
         if (buf.size >= min_size && buf.mapped != nullptr) {
             return core::Result<void>::ok();
         }
@@ -421,7 +443,7 @@ struct VulkanRenderer::Impl {
         VkBufferCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         info.size = min_size;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
         VkResult res = vkCreateBuffer(device, &info, nullptr, &buf.buffer);
@@ -431,10 +453,13 @@ struct VulkanRenderer::Impl {
 
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device, buf.buffer, &req);
-        const uint32_t mem_idx = find_memory_type(
-            physical_device,
-            req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        constexpr VkMemoryPropertyFlags kRequired =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        uint32_t mem_idx =
+            find_memory_type(physical_device, req.memoryTypeBits, kRequired | preferred);
+        if (mem_idx == UINT32_MAX) {
+            mem_idx = find_memory_type(physical_device, req.memoryTypeBits, kRequired);
+        }
         if (mem_idx == UINT32_MAX) {
             buf.destroy(device);
             return core::Error{core::ErrorCode::OutOfMemory, "no host-visible staging memory"};
@@ -487,7 +512,8 @@ struct VulkanRenderer::Impl {
                     w,
                     h,
                     VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
                 if (res.is_err()) {
                     return res.error();
                 }
@@ -750,7 +776,12 @@ struct VulkanRenderer::Impl {
         sc_info.imageColorSpace = chosen.colorSpace;
         sc_info.imageExtent = extent;
         sc_info.imageArrayLayers = 1;
+        swapchain_readable =
+            (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
         sc_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (swapchain_readable) {
+            sc_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
         sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         sc_info.preTransform = caps.currentTransform;
         sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -823,6 +854,36 @@ struct VulkanRenderer::Impl {
         rect.offset.x = static_cast<int32_t>((swapchain_extent.width - rect.extent.width) / 2);
         rect.offset.y = static_cast<int32_t>((swapchain_extent.height - rect.extent.height) / 2);
         return rect;
+    }
+
+    static void cmd_copy_to_buffer(VkCommandBuffer cmd,
+                                   VkImage image,
+                                   VkExtent2D extent,
+                                   VkBuffer buffer) noexcept {
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {extent.width, extent.height, 1};
+        vkCmdCopyImageToBuffer(
+            cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+
+        VkMemoryBarrier2 barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo dep{};
+        dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
+
+    [[nodiscard]] core::Result<void> ensure_readback_buffer(StagingBuffer& buf,
+                                                            VkDeviceSize size) const {
+        return ensure_staging_buffer(
+            buf, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     }
 
     // Ends and submits `fs.cmd`. The fence is reset only here, so every earlier error return
@@ -2141,6 +2202,24 @@ void VulkanRenderer::notify_resize(uint32_t /*width*/, uint32_t /*height*/) noex
     }
 }
 
+void VulkanRenderer::clear_picture() noexcept {
+    if (!impl_ || impl_->device == VK_NULL_HANDLE) {
+        return;
+    }
+    vkDeviceWaitIdle(impl_->device);
+#if defined(_WIN32)
+    for (auto& slot : impl_->d3d11_slots) {
+        slot.destroy(impl_->device);
+    }
+#endif
+    impl_->has_frame = false;
+    impl_->has_prev_frame = false;
+    impl_->has_upscaled_curr = false;
+    impl_->has_upscaled_prev = false;
+    impl_->has_subtitle_content = false;
+    impl_->uploaded_sub_generation = UINT64_MAX; // The next file counts from zero again.
+}
+
 void VulkanRenderer::set_shader_mode(ShaderMode mode) noexcept {
     if (impl_) {
         impl_->shader_mode = mode;
@@ -2408,13 +2487,40 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
 
     vkCmdEndRendering(fs.cmd);
 
+    StagingBuffer capture{};
+    const VkExtent2D capture_extent = impl_->swapchain_extent;
+    if (impl_->capture_requested && impl_->swapchain_readable) {
+        const VkDeviceSize bytes =
+            static_cast<VkDeviceSize>(capture_extent.width) * capture_extent.height * 4U;
+        if (auto buf_res = impl_->ensure_readback_buffer(capture, bytes);
+            buf_res.is_err() && !record_error) {
+            record_error = buf_res.error();
+        }
+    }
+    impl_->capture_requested = false;
+    const bool capturing = capture.mapped != nullptr;
+    if (capturing) {
+        cmd_transition_image(fs.cmd,
+                             impl_->swapchain_images[img_index],
+                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                             VK_PIPELINE_STAGE_2_COPY_BIT,
+                             VK_ACCESS_2_TRANSFER_READ_BIT);
+        Impl::cmd_copy_to_buffer(
+            fs.cmd, impl_->swapchain_images[img_index], capture_extent, capture.buffer);
+    }
+
     // Transition swapchain image COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR
     cmd_transition_image(fs.cmd,
                          impl_->swapchain_images[img_index],
-                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                         capturing ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                   : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                         capturing ? VK_PIPELINE_STAGE_2_COPY_BIT
+                                   : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         capturing ? VK_ACCESS_2_NONE : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                          VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
                          VK_ACCESS_2_NONE);
 
@@ -2428,7 +2534,26 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     submit.pSignalSemaphores = &render_done_sem;
 
     if (auto submit_res = impl_->submit(fs, submit); submit_res.is_err()) {
+        capture.destroy(impl_->device);
         return submit_res;
+    }
+    if (capturing) {
+        vkWaitForFences(impl_->device, 1, &fs.in_flight, VK_TRUE, UINT64_MAX);
+        const auto* src = static_cast<const uint8_t*>(capture.mapped);
+        const size_t count = static_cast<size_t>(capture_extent.width) * capture_extent.height;
+        const bool bgra = impl_->swapchain_format == VK_FORMAT_B8G8R8A8_UNORM ||
+                          impl_->swapchain_format == VK_FORMAT_B8G8R8A8_SRGB;
+        RgbaImage& image = impl_->window_capture;
+        image.width = capture_extent.width;
+        image.height = capture_extent.height;
+        image.pixels.resize(count * 4U);
+        for (size_t i = 0; i < count; ++i) {
+            image.pixels[i * 4U] = src[i * 4U + (bgra ? 2U : 0U)];
+            image.pixels[i * 4U + 1U] = src[i * 4U + 1U];
+            image.pixels[i * 4U + 2U] = src[i * 4U + (bgra ? 0U : 2U)];
+            image.pixels[i * 4U + 3U] = 255;
+        }
+        capture.destroy(impl_->device);
     }
 
     VkPresentInfoKHR pres{};
@@ -2559,6 +2684,73 @@ core::Result<void> VulkanRenderer::run_headless_upscale(const decode::VideoFrame
     }
 
     return core::Result<void>::ok();
+}
+
+core::Result<RgbaImage> VulkanRenderer::read_picture() {
+    if (!impl_ || !impl_->initialized || !impl_->has_frame) {
+        return core::Error{core::ErrorCode::NotInitialized, "there is no picture to read"};
+    }
+
+    AllocatedImage& source = impl_->rgba_outputs[impl_->curr_rgba_idx];
+    const VkExtent2D extent{source.width, source.height};
+    const size_t count = static_cast<size_t>(extent.width) * extent.height;
+    StagingBuffer readback{};
+    if (auto res = impl_->ensure_readback_buffer(readback, count * 4U * sizeof(uint16_t));
+        res.is_err()) {
+        return res.error();
+    }
+
+    vkDeviceWaitIdle(impl_->device);
+    FrameSync& fs = impl_->frames[impl_->frame_index];
+    vkResetCommandBuffer(fs.cmd, 0);
+    fs.query_count = 0;
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(fs.cmd, &begin_info);
+    cmd_transition_image(fs.cmd,
+                         source.image,
+                         source.layout,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT,
+                         VK_ACCESS_2_TRANSFER_READ_BIT);
+    Impl::cmd_copy_to_buffer(fs.cmd, source.image, extent, readback.buffer);
+    cmd_transition_image(fs.cmd,
+                         source.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         source.layout,
+                         VK_PIPELINE_STAGE_2_COPY_BIT,
+                         VK_ACCESS_2_NONE,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                         VK_ACCESS_2_MEMORY_READ_BIT);
+    if (auto res = impl_->submit(fs, VkSubmitInfo{}); res.is_err()) {
+        readback.destroy(impl_->device);
+        return res.error();
+    }
+    vkWaitForFences(impl_->device, 1, &fs.in_flight, VK_TRUE, UINT64_MAX);
+
+    RgbaImage image{};
+    image.width = extent.width;
+    image.height = extent.height;
+    image.pixels.resize(count * 4U);
+    const auto* src = static_cast<const uint16_t*>(readback.mapped);
+    for (size_t i = 0; i < count * 4U; ++i) {
+        image.pixels[i] = (i % 4U) == 3U ? uint8_t{255} : half_to_unorm8(src[i]);
+    }
+    readback.destroy(impl_->device);
+    return image;
+}
+
+void VulkanRenderer::request_window_capture() noexcept {
+    if (impl_) {
+        impl_->capture_requested = true;
+    }
+}
+
+RgbaImage VulkanRenderer::take_window_capture() noexcept {
+    return impl_ ? std::exchange(impl_->window_capture, RgbaImage{}) : RgbaImage{};
 }
 
 bool VulkanRenderer::is_initialized() const noexcept {

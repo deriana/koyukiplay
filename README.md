@@ -1,6 +1,6 @@
 # KoyukiPlay (`koyukiplay`)
 
-A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, tailored for local high-bit-depth anime and film playback (MKV, 10-bit HEVC/AV1, Hi10P fallback, complex ASS/SSA subtitles, GPU upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., `nahiwatch`).
+A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, designed for local high-bit-depth movies, anime, and lossless audio (MKV/MP4/FLAC, 8/10-bit H.264/HEVC/AV1, HDR10/HLG, Hi10P fallback, complex ASS/SSA & SRT subtitles, optional GPU CAS & Anime upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., `nahiwatch`).
 
 See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture, invariants, and phased roadmap.
 
@@ -11,6 +11,7 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 - **Phase 2 — Vulkan 1.3 Native Renderer & Hardware Decode:** Complete (`gpu::VulkanRenderer` dynamic rendering + Synchronization2, `shaders/yuv_to_rgb.comp` NV12/P010/YUV420P10 + BT.709/BT.2020 HDR→SDR tone-map, zero-copy `D3D11VA`↔Vulkan interop + automatic Hi10P multi-thread SW fallback, and Dear ImGui Technical Telemetry HUD toggled with `I`).
 - **Phase 3 — Anime Experience:** Complete (MKV chapters `PgUp`/`PgDn`, multi-track audio `A` / subtitle `S` runtime switcher, `libass` → GPU `subtitle_blend.frag` compositing with embedded MKV font loading, and Display-Aware 23.976 fps `FramePacer` with temporal interpolation toggle `T`).
 - **Phase 4 — Custom SIMD Audio DSP, Native Audio HAL & GPU Anime Upscaler:** Complete (dependency-free Scalar + AVX2/FMA DSP chain: Night Mode DRC `N`, Voice Clarity, 10-band Parametric EQ, True-Peak Limiter; native Windows event-driven WASAPI HAL; `shaders/anime_upscale.comp` CAS + Anime4K-style upscaler `V`; `bench_dsp_simd` **5.3x–16.0x** AVX2 speedup).
+- **Phase 5 — Stable C-ABI & Release Packaging:** Complete (`include/koyukiplay/c_api.h`, `koyukiplay.dll` / `libkoyukiplay.so`, `test_c_api`, Rust FFI example in `examples/nahiwatch_rust_ffi/`, `docs/ARCHITECTURE.md`, and CMake `install()` / `CPack` packaging).
 
 ## Running the Standalone Player
 
@@ -58,8 +59,18 @@ cmake --build --preset linux-tsan
 ctest --preset linux-tsan --output-on-failure
 ```
 
+## Release Packaging
+
+```powershell
+cmake --install build/windows-msvc-release --prefix build/package/koyukiplay-win64
+cpack --config build/windows-msvc-release/CPackConfig.cmake -B build/package
+```
+
 ## Directory Layout
 
-- `docs/` — PRD, architecture notes, and benchmarks
-- `src/core/` — Dependency-free C++20 core primitives (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`)
-- `tests/` — Catch2 unit and concurrency stress tests
+- `docs/` — PRD, architecture notes (`ARCHITECTURE.md`), and benchmarks (`BENCHMARKS.md`)
+- `include/koyukiplay/c_api.h` — Stable C-ABI header (`koyuki_*`)
+- `shaders/` — Vulkan 1.3 GLSL compute & fragment shaders (`yuv_to_rgb.comp`, `anime_upscale.comp`, `subtitle_blend.frag`, `present.vert/.frag`)
+- `src/` — Engine modules (`core`, `demux`, `decode`, `sync`, `gpu`, `audio`, `dsp`, `subtitles`, `c_api`, `app`)
+- `examples/nahiwatch_rust_ffi/` — Minimal safe Rust FFI integration example
+- `tests/` & `benchmarks/` — Catch2 unit/integration tests and SIMD throughput benchmark

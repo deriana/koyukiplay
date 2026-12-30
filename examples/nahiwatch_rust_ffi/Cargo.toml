@@ -1,0 +1,5 @@
+[package]
+name = "nahiwatch-koyuki-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Rust FFI example embedding libkoyukiplay / koyukiplay.dll for nahiwatch"

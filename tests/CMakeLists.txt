@@ -16,7 +16,7 @@ if(DEFINED catch2_SOURCE_DIR)
 endif()
 include(Catch)
 
-function(koyuki_add_test target_name source_file)
+function(koyuki_add_core_test target_name source_file)
     add_executable(${target_name} ${source_file})
     target_link_libraries(${target_name}
         PRIVATE
@@ -27,6 +27,29 @@ function(koyuki_add_test target_name source_file)
     catch_discover_tests(${target_name})
 endfunction()
 
-koyuki_add_test(test_spsc_ring_buffer test_spsc_ring_buffer.cpp)
-koyuki_add_test(test_media_clock test_media_clock.cpp)
-koyuki_add_test(test_core_primitives test_core_primitives.cpp)
+koyuki_add_core_test(test_spsc_ring_buffer test_spsc_ring_buffer.cpp)
+koyuki_add_core_test(test_media_clock test_media_clock.cpp)
+koyuki_add_core_test(test_core_primitives test_core_primitives.cpp)
+
+add_executable(test_av_synchronizer test_av_synchronizer.cpp)
+target_link_libraries(test_av_synchronizer
+    PRIVATE
+        koyuki::sync
+        Catch2::Catch2WithMain
+        koyuki_warnings
+)
+catch_discover_tests(test_av_synchronizer)
+
+add_executable(test_phase1_pipeline test_phase1_pipeline.cpp)
+target_link_libraries(test_phase1_pipeline
+    PRIVATE
+        koyuki::engine
+        Catch2::Catch2WithMain
+        koyuki_warnings
+)
+target_compile_definitions(test_phase1_pipeline
+    PRIVATE
+        KOYUKI_TEST_MEDIA_DIR="${CMAKE_SOURCE_DIR}/tests/media"
+)
+koyuki_copy_ffmpeg_dlls(test_phase1_pipeline)
+catch_discover_tests(test_phase1_pipeline)

@@ -7,15 +7,18 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 ## Current Status
 
 - **Phase 0 — Toolchain, Core Primitives & Test Harness:** Complete (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`, Catch2 unit & 10M-op stress tests).
-- **Phase 1 — Core Playback Pipeline (SW Decode + Audio Clock Sync):** Complete (`demux::MediaSource`, `decode::VideoDecoder`, `decode::AudioDecoder`, `sync::AvSynchronizer`, `audio::IAudioSink` + `MiniaudioSink`, `app::PlaybackEngine`, and standalone `SDL3` player `koyukiplay`).
+- **Phase 1 — Core Playback Pipeline (SW Decode + Audio Clock Sync):** Complete (`demux::MediaSource`, `decode::VideoDecoder`, `decode::AudioDecoder`, `sync::AvSynchronizer`, `audio::IAudioSink` + `MiniaudioSink`, `app::PlaybackEngine`).
+- **Phase 2 — Vulkan 1.3 Native Renderer & Hardware Decode:** Complete (`gpu::VulkanRenderer` dynamic rendering + Synchronization2, `shaders/yuv_to_rgb.comp` NV12/P010/YUV420P10 + BT.709/BT.2020 HDR→SDR tone-map, zero-copy `D3D11VA`↔Vulkan interop + automatic Hi10P multi-thread SW fallback, and Dear ImGui Technical Telemetry HUD toggled with `I`).
 
 ## Running the Standalone Player
 
 ```powershell
 .\build\windows-msvc-release\koyukiplay.exe path\to\anime.mkv
+# Optional: force multi-thread SW decode for comparison
+.\build\windows-msvc-release\koyukiplay.exe --sw path\to\anime.mkv
 ```
 
-Controls: `Space` (play/pause), `Left`/`Right` (seek ±5s, `Shift` ±1s), `F` (fullscreen), `[`/`]` (speed 0.5x–2.0x), `Q`/`Esc` (quit).
+Controls: `Space` (play/pause), `Left`/`Right` (seek ±5s, `Shift` ±1s), `F` (fullscreen), `I` (Telemetry HUD), `[`/`]` (speed 0.5x–2.0x), `Q`/`Esc` (quit).
 
 ## Building & Testing
 

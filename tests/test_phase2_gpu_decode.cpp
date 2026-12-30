@@ -224,3 +224,62 @@ TEST_CASE("Vulkan 1.3 headless yuv_to_rgb compute pass handles NV12, P010 HDR, a
     renderer.shutdown();
     REQUIRE_FALSE(renderer.is_initialized());
 }
+
+TEST_CASE("Zero-copy D3D11VA HEVC 10-bit (P010) imports and converts on Vulkan 1.3 GPU",
+          "[phase2][zerocopy]") {
+    const auto mkv_path = hevc_10bit_mkv();
+    if (!std::filesystem::exists(mkv_path)) {
+        SKIP("Local HEVC 10-bit test clip not generated at " << mkv_path.string());
+    }
+
+    HwContext hw;
+    if (hw.initialize().is_err()) {
+        SKIP("Hardware decode context unavailable");
+    }
+
+    VulkanRenderer renderer;
+    VulkanInitConfig cfg{};
+    cfg.window = nullptr;
+    cfg.preferred_luid = hw.adapter_luid();
+    if (renderer.initialize(cfg).is_err() || !renderer.d3d11_interop_supported()) {
+        SKIP("Vulkan 1.3 D3D11 external memory interop unavailable");
+    }
+
+    MediaSource src;
+    REQUIRE(src.open(mkv_path.string()).is_ok());
+
+    VideoDecoder vdec;
+    REQUIRE(vdec.open(src.video_stream(), &hw, true).is_ok());
+
+    VideoFrame frame{};
+    bool decoded_frame = false;
+    while (!decoded_frame) {
+        auto pkt_res = src.read_packet();
+        if (pkt_res.is_err()) {
+            break;
+        }
+        auto pkt = std::move(pkt_res).value();
+        if (pkt->stream_index != src.video_stream_index()) {
+            continue;
+        }
+        REQUIRE(vdec.send_packet(pkt.get()).is_ok());
+        auto recv = vdec.receive_frame(frame, 0);
+        REQUIRE(recv.is_ok());
+        if (recv.value() == DecodeStatus::FrameReady) {
+            decoded_frame = true;
+        }
+    }
+
+    REQUIRE(decoded_frame);
+    REQUIRE(frame.hw_decoded);
+    REQUIRE(frame.zero_copy);
+    REQUIRE(frame.format == PixelFormat::D3D11Shared);
+    REQUIRE(frame.hw_surface_format == PixelFormat::P010);
+
+    // Import shared D3D11 P010 handle into Vulkan 1.3 and run yuv_to_rgb.comp directly in VRAM.
+    REQUIRE(renderer.run_headless_convert(frame).is_ok());
+    const auto tel = renderer.telemetry();
+    REQUIRE(tel.validation_errors == 0);
+
+    renderer.shutdown();
+}

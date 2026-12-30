@@ -10,7 +10,9 @@
 #include "decode/video_decoder.hpp"
 #include "demux/media_source.hpp"
 #include "demux/packet_queue.hpp"
+#include "subtitles/ass_renderer.hpp"
 #include "sync/av_synchronizer.hpp"
+#include "sync/frame_pacer.hpp"
 
 #include <array>
 #include <atomic>
@@ -24,6 +26,7 @@ namespace koyuki::app {
 struct PlaybackOptions {
     bool enable_hw_decode{true};
     bool prefer_zero_copy{true};
+    bool enable_subtitles{true};
 };
 
 struct PlaybackStats {
@@ -39,6 +42,13 @@ struct PlaybackStats {
     decode::PixelFormat pixel_format{decode::PixelFormat::YUV420P8};
     decode::ColorSpace color_space{decode::ColorSpace::BT709};
     decode::ColorTransfer color_transfer{decode::ColorTransfer::SDR};
+    sync::PacerTelemetry pacer{};
+    int32_t active_audio_track{-1};
+    int32_t audio_track_count{0};
+    int32_t active_subtitle_track{-1};
+    int32_t subtitle_track_count{0};
+    int32_t active_chapter{-1};
+    int32_t chapter_count{0};
     bool hw_decode_active{false};
     bool zero_copy_active{false};
     bool paused{false};
@@ -74,9 +84,31 @@ public:
     void seek_relative_ns(int64_t delta_ns) noexcept;
     void set_speed(double speed) noexcept;
 
+    // MKV chapter navigation (PgUp / PgDn)
+    bool next_chapter() noexcept;
+    bool previous_chapter() noexcept;
+
+    // Runtime track switching (< 150 ms without breaking A/V sync)
+    [[nodiscard]] core::Result<void> set_audio_track(int32_t track_index);
+    void cycle_audio_track();
+    [[nodiscard]] core::Result<void> set_subtitle_track(int32_t track_index);
+    void cycle_subtitle_track();
+
+    // Display-aware 23.976 fps pacing + temporal interpolation control
+    void configure_display_hz(double display_hz) noexcept;
+    void set_temporal_interpolation(bool enabled) noexcept;
+    void toggle_temporal_interpolation() noexcept;
+    void on_display_tick(int64_t steady_now_ns) noexcept;
+    [[nodiscard]] float compute_blend_alpha() noexcept;
+
     // Main/Render thread: evaluates AvSynchronizer against MediaClock and returns a VideoFrame
     // ready for immediate presentation, or an empty Handle if waiting / no frame available.
     [[nodiscard]] core::FramePool<decode::VideoFrame>::Handle poll_video_frame() noexcept;
+
+    // Main/Render thread: drains newly demuxed subtitle packets into libass and rasterizes
+    // active ASS/SRT events into a GPU-ready overlay at native display dimensions.
+    [[nodiscard]] const sub::SubtitleOverlay* update_subtitles(uint32_t display_w,
+                                                               uint32_t display_h) noexcept;
 
     [[nodiscard]] bool is_open() const noexcept { return open_.load(std::memory_order_acquire); }
     [[nodiscard]] bool is_paused() const noexcept { return paused_.load(std::memory_order_acquire); }
@@ -96,17 +128,22 @@ private:
     void audio_decode_thread_main();
 
     void drain_video_slots() noexcept;
+    void reload_subtitle_track_on_render_thread(int32_t track_index) noexcept;
 
     demux::MediaSource media_source_{};
     decode::HwContext hw_ctx_{};
     decode::VideoDecoder video_decoder_{};
     decode::AudioDecoder audio_decoder_{};
+    sub::AssRenderer ass_renderer_{};
+    sub::SubtitleOverlay subtitle_overlay_{};
     sync::AvSynchronizer sync_{};
+    sync::FramePacer pacer_{};
     core::MediaClock clock_{};
     std::unique_ptr<audio::IAudioSink> audio_sink_{};
 
     demux::BoundedPacketQueue video_pkt_queue_{128, 32U * 1024U * 1024U};
     demux::BoundedPacketQueue audio_pkt_queue_{256, 8U * 1024U * 1024U};
+    demux::BoundedPacketQueue subtitle_pkt_queue_{256, 4U * 1024U * 1024U};
 
     core::FramePool<decode::VideoFrame> video_pool_{kVideoPoolSize};
     std::array<core::FramePool<decode::VideoFrame>::Handle, kVideoQueueSlots> video_slots_{};
@@ -133,6 +170,14 @@ private:
     std::atomic<decode::PixelFormat> last_pixel_format_{decode::PixelFormat::YUV420P8};
     std::atomic<decode::ColorSpace> last_color_space_{decode::ColorSpace::BT709};
     std::atomic<decode::ColorTransfer> last_color_transfer_{decode::ColorTransfer::SDR};
+
+    std::atomic<int32_t> active_audio_track_{-1};
+    std::atomic<int32_t> pending_audio_stream_reopen_{-1};
+    std::atomic<int32_t> active_subtitle_track_{-1};
+    std::atomic<bool> subtitle_track_dirty_{false};
+    int audio_out_rate_{48000};
+    int audio_out_channels_{2};
+    bool subtitles_enabled_{true};
 
     // Fallback monotonic anchor for video-only files with no audio stream.
     bool has_audio_{false};

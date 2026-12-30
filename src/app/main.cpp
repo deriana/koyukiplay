@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -135,6 +136,13 @@ int main(int argc, char** argv) {
         SDL_SetWindowSize(window.get(), std::min(info.width, 1280), std::min(info.height, 720));
     }
 
+    // Detect actual monitor refresh rate for Display-Aware 23.976 fps Frame Pacer.
+    const SDL_DisplayID display_id = SDL_GetDisplayForWindow(window.get());
+    if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display_id);
+        mode != nullptr && mode->refresh_rate > 0.0f) {
+        engine.configure_display_hz(static_cast<double>(mode->refresh_rate));
+    }
+
     koyuki::app::TelemetryHud hud;
     bool fullscreen = false;
     bool running = true;
@@ -169,6 +177,16 @@ int main(int argc, char** argv) {
                     engine.seek_relative_ns(shift ? -1 * kNsPerSec : -5 * kNsPerSec);
                 } else if (key == SDLK_RIGHT) {
                     engine.seek_relative_ns(shift ? 1 * kNsPerSec : 5 * kNsPerSec);
+                } else if (key == SDLK_PAGEUP) {
+                    (void)engine.next_chapter();
+                } else if (key == SDLK_PAGEDOWN) {
+                    (void)engine.previous_chapter();
+                } else if (key == SDLK_A) {
+                    engine.cycle_audio_track();
+                } else if (key == SDLK_S) {
+                    engine.cycle_subtitle_track();
+                } else if (key == SDLK_T) {
+                    engine.toggle_temporal_interpolation();
                 } else if (key == SDLK_F) {
                     fullscreen = !fullscreen;
                     SDL_SetWindowFullscreen(window.get(), fullscreen);
@@ -183,7 +201,16 @@ int main(int argc, char** argv) {
             }
         }
 
+        const int64_t tick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+        engine.on_display_tick(tick_ns);
+
         auto frame = engine.poll_video_frame();
+        const uint32_t sub_w = renderer.swapchain_width() > 0 ? renderer.swapchain_width() : 1280u;
+        const uint32_t sub_h = renderer.swapchain_height() > 0 ? renderer.swapchain_height() : 720u;
+        const auto* subtitle_overlay = engine.update_subtitles(sub_w, sub_h);
+        const float blend_alpha = engine.compute_blend_alpha();
         const auto st = engine.stats();
         const auto gpu_tel = renderer.telemetry();
 
@@ -193,6 +220,8 @@ int main(int argc, char** argv) {
 
         auto render_res = renderer.render_frame(
             frame ? frame.get() : nullptr,
+            subtitle_overlay,
+            blend_alpha,
             imgui_ok ? &koyuki::app::TelemetryHud::record_vulkan_draw_data : nullptr,
             nullptr);
         if (render_res.is_err()) {

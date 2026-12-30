@@ -83,6 +83,22 @@ public:
         return item;
     }
 
+    // Non-blocking pop for sparse streams (e.g. subtitle packets drained on the render thread).
+    [[nodiscard]] std::optional<QueuedPacket> try_pop() {
+        std::unique_lock lock(mutex_);
+        if (queue_.empty()) {
+            return std::nullopt;
+        }
+        QueuedPacket item = std::move(queue_.front());
+        queue_.pop_front();
+        const size_t item_bytes = packet_bytes(item);
+        total_bytes_ = total_bytes_ >= item_bytes ? total_bytes_ - item_bytes : 0;
+
+        lock.unlock();
+        not_full_cv_.notify_one();
+        return item;
+    }
+
     // Clears all queued packets and wakes a blocked producer.
     void flush() {
         {

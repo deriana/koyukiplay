@@ -39,6 +39,7 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
 
     has_video_ = media_source_.video_stream() != nullptr;
     has_audio_ = media_source_.audio_stream() != nullptr;
+    subtitles_enabled_ = options.enable_subtitles;
 
     if (has_video_) {
         decode::HwContext* hw_ptr = nullptr;
@@ -60,6 +61,8 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
 
     constexpr uint32_t kOutRate = 48000;
     constexpr uint32_t kOutChannels = 2;
+    audio_out_rate_ = static_cast<int>(kOutRate);
+    audio_out_channels_ = static_cast<int>(kOutChannels);
 
     if (has_audio_) {
         audio::AudioSpec requested_spec{};
@@ -74,9 +77,11 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
         }
 
         const audio::AudioSpec actual_spec = audio_sink_->spec();
-        auto ares = audio_decoder_.open(media_source_.audio_stream(),
-                                        static_cast<int>(actual_spec.sample_rate),
-                                        static_cast<int>(actual_spec.channels));
+        audio_out_rate_ = static_cast<int>(actual_spec.sample_rate);
+        audio_out_channels_ = static_cast<int>(actual_spec.channels);
+
+        auto ares = audio_decoder_.open(
+            media_source_.audio_stream(), audio_out_rate_, audio_out_channels_);
         if (ares.is_err()) {
             close();
             return ares.error();
@@ -91,6 +96,28 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
         video_only_anchor_ns_ = steady_now_ns();
     }
 
+    // Initialize libass subtitle renderer and register embedded MKV font attachments.
+    if (subtitles_enabled_ && !info.subtitle_tracks.empty()) {
+        if (auto sub_init = ass_renderer_.initialize(); sub_init.is_ok()) {
+            for (const auto& font : info.embedded_fonts) {
+                ass_renderer_.add_font(font.filename, font.data);
+            }
+            active_subtitle_track_.store(info.default_subtitle_track, std::memory_order_release);
+            reload_subtitle_track_on_render_thread(info.default_subtitle_track);
+        } else {
+            core::Logger::warn("sub", sub_init.error().message);
+        }
+    } else {
+        active_subtitle_track_.store(-1, std::memory_order_release);
+    }
+    subtitle_track_dirty_.store(false, std::memory_order_release);
+
+    active_audio_track_.store(info.default_audio_track, std::memory_order_release);
+    pending_audio_stream_reopen_.store(-1, std::memory_order_release);
+
+    pacer_.reset();
+    pacer_.configure(60.0, info.fps > 1.0 ? info.fps : 23.976);
+
     // Initialize lock-free video slot index ring.
     ready_video_slots_.reset();
     free_video_slots_.reset();
@@ -101,6 +128,7 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
 
     video_pkt_queue_.reset_abort();
     audio_pkt_queue_.reset_abort();
+    subtitle_pkt_queue_.reset_abort();
 
     stop_requested_.store(false, std::memory_order_release);
     paused_.store(false, std::memory_order_release);
@@ -140,6 +168,7 @@ void PlaybackEngine::close() noexcept {
 
     video_pkt_queue_.abort();
     audio_pkt_queue_.abort();
+    subtitle_pkt_queue_.abort();
 
     if (audio_sink_) {
         audio_sink_->stop();
@@ -162,6 +191,8 @@ void PlaybackEngine::close() noexcept {
     drain_video_slots();
     audio_ring_.reset();
 
+    ass_renderer_.shutdown();
+    subtitle_overlay_ = sub::SubtitleOverlay{};
     video_decoder_.close();
     hw_ctx_.shutdown();
     audio_decoder_.close();
@@ -169,6 +200,8 @@ void PlaybackEngine::close() noexcept {
 
     hw_decode_active_.store(false, std::memory_order_release);
     zero_copy_active_.store(false, std::memory_order_release);
+    active_audio_track_.store(-1, std::memory_order_release);
+    active_subtitle_track_.store(-1, std::memory_order_release);
     has_video_ = false;
     has_audio_ = false;
 }
@@ -215,6 +248,7 @@ void PlaybackEngine::seek_ns(int64_t target_ns) noexcept {
     // Wake demuxer immediately if it is blocked on a full bounded packet queue.
     video_pkt_queue_.flush();
     audio_pkt_queue_.flush();
+    subtitle_pkt_queue_.flush();
 }
 
 void PlaybackEngine::seek_relative_ns(int64_t delta_ns) noexcept {
@@ -234,6 +268,118 @@ void PlaybackEngine::set_speed(double speed) noexcept {
     }
     target_speed_.store(clamped, std::memory_order_release);
     clock_.set_speed(clamped);
+}
+
+bool PlaybackEngine::next_chapter() noexcept {
+    const auto& chapters = media_source_.info().chapters;
+    if (chapters.empty()) {
+        return false;
+    }
+    const int32_t cur = media_source_.chapter_index_at(clock_.now_ns());
+    if (cur < 0 || static_cast<size_t>(cur + 1) >= chapters.size()) {
+        return false;
+    }
+    seek_ns(chapters[static_cast<size_t>(cur + 1)].start_ns);
+    return true;
+}
+
+bool PlaybackEngine::previous_chapter() noexcept {
+    const auto& chapters = media_source_.info().chapters;
+    if (chapters.empty()) {
+        return false;
+    }
+    const int64_t now_ns = clock_.now_ns();
+    const int32_t cur = media_source_.chapter_index_at(now_ns);
+    if (cur < 0) {
+        return false;
+    }
+
+    constexpr int64_t kRestartThresholdNs = 3'000'000'000LL;
+    if (cur > 0 && (now_ns - chapters[static_cast<size_t>(cur)].start_ns) < kRestartThresholdNs) {
+        seek_ns(chapters[static_cast<size_t>(cur - 1)].start_ns);
+    } else {
+        seek_ns(chapters[static_cast<size_t>(cur)].start_ns);
+    }
+    return true;
+}
+
+core::Result<void> PlaybackEngine::set_audio_track(int32_t track_index) {
+    if (!open_.load(std::memory_order_acquire)) {
+        return core::Error{core::ErrorCode::NotInitialized, "PlaybackEngine is not open"};
+    }
+    auto sel_res = media_source_.select_audio_track(track_index);
+    if (sel_res.is_err()) {
+        return sel_res.error();
+    }
+    const int new_stream_idx = sel_res.value();
+    active_audio_track_.store(track_index, std::memory_order_release);
+    pending_audio_stream_reopen_.store(new_stream_idx, std::memory_order_release);
+
+    // Seek to current PTS so Demuxer immediately supplies packets for the newly selected track.
+    seek_ns(clock_.now_ns());
+    return core::Result<void>::ok();
+}
+
+void PlaybackEngine::cycle_audio_track() {
+    const auto count = static_cast<int32_t>(media_source_.info().audio_tracks.size());
+    if (count <= 1) {
+        return;
+    }
+    const int32_t cur = active_audio_track_.load(std::memory_order_acquire);
+    const int32_t next = (cur + 1) % count;
+    (void)set_audio_track(next);
+}
+
+core::Result<void> PlaybackEngine::set_subtitle_track(int32_t track_index) {
+    if (!open_.load(std::memory_order_acquire)) {
+        return core::Error{core::ErrorCode::NotInitialized, "PlaybackEngine is not open"};
+    }
+    auto sel_res = media_source_.select_subtitle_track(track_index);
+    if (sel_res.is_err()) {
+        return sel_res.error();
+    }
+
+    active_subtitle_track_.store(track_index, std::memory_order_release);
+    subtitle_track_dirty_.store(true, std::memory_order_release);
+    subtitle_pkt_queue_.flush();
+
+    // When enabling a subtitle track mid-playback, re-demux from current PTS so active lines appear.
+    if (track_index >= 0 && clock_.now_ns() > 250'000'000LL) {
+        seek_ns(clock_.now_ns());
+    }
+    return core::Result<void>::ok();
+}
+
+void PlaybackEngine::cycle_subtitle_track() {
+    const auto count = static_cast<int32_t>(media_source_.info().subtitle_tracks.size());
+    if (count <= 0) {
+        return;
+    }
+    const int32_t cur = active_subtitle_track_.load(std::memory_order_acquire);
+    // Cycle: 0 -> 1 -> ... -> count-1 -> -1 (Off) -> 0
+    const int32_t next = (cur + 1 < count) ? (cur + 1) : -1;
+    (void)set_subtitle_track(next);
+}
+
+void PlaybackEngine::configure_display_hz(double display_hz) noexcept {
+    const double content_fps = media_source_.info().fps > 1.0 ? media_source_.info().fps : 23.976;
+    pacer_.configure(display_hz, content_fps);
+}
+
+void PlaybackEngine::set_temporal_interpolation(bool enabled) noexcept {
+    pacer_.set_interpolation_enabled(enabled);
+}
+
+void PlaybackEngine::toggle_temporal_interpolation() noexcept {
+    pacer_.toggle_interpolation();
+}
+
+void PlaybackEngine::on_display_tick(int64_t now_ns) noexcept {
+    pacer_.on_display_tick(now_ns);
+}
+
+float PlaybackEngine::compute_blend_alpha() noexcept {
+    return pacer_.compute_blend_alpha(has_audio_ ? clock_.now_ns() : video_only_base_pts_ns_);
 }
 
 core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() noexcept {
@@ -290,9 +436,82 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
                 continue;
             case sync::SyncAction::Present:
             case sync::SyncAction::PresentImmediate:
+                pacer_.on_video_frame(pending_video_frame_->pts_ns);
                 return std::move(pending_video_frame_);
         }
     }
+}
+
+void PlaybackEngine::reload_subtitle_track_on_render_thread(int32_t track_index) noexcept {
+    if (!ass_renderer_.is_initialized()) {
+        return;
+    }
+    if (track_index < 0 ||
+        static_cast<size_t>(track_index) >= media_source_.info().subtitle_tracks.size()) {
+        ass_renderer_.clear_track();
+        subtitle_overlay_.has_content = false;
+        ++subtitle_overlay_.generation;
+        return;
+    }
+
+    const auto& sub_info = media_source_.info().subtitle_tracks[static_cast<size_t>(track_index)];
+    const AVStream* stream = media_source_.stream_at(sub_info.stream_index);
+    if (stream == nullptr || stream->codecpar == nullptr) {
+        ass_renderer_.clear_track();
+        return;
+    }
+
+    std::span<const uint8_t> extradata;
+    if (stream->codecpar->extradata != nullptr && stream->codecpar->extradata_size > 0) {
+        extradata = std::span<const uint8_t>(stream->codecpar->extradata,
+                                             static_cast<size_t>(stream->codecpar->extradata_size));
+    }
+
+    (void)ass_renderer_.open_track(
+        extradata, sub_info.is_ass, media_source_.info().width, media_source_.info().height);
+}
+
+const sub::SubtitleOverlay* PlaybackEngine::update_subtitles(uint32_t display_w,
+                                                             uint32_t display_h) noexcept {
+    if (!open_.load(std::memory_order_acquire) || !subtitles_enabled_ ||
+        !ass_renderer_.is_initialized()) {
+        return nullptr;
+    }
+
+    if (subtitle_track_dirty_.exchange(false, std::memory_order_acq_rel)) {
+        reload_subtitle_track_on_render_thread(
+            active_subtitle_track_.load(std::memory_order_acquire));
+    }
+
+    const uint64_t active_epoch = seek_epoch_.load(std::memory_order_acquire);
+    const AVStream* sub_stream = media_source_.subtitle_stream();
+    const AVRational sub_tb = sub_stream != nullptr ? sub_stream->time_base : AVRational{1, 1000};
+
+    // Drain any demuxed subtitle packets non-blockingly on the render thread.
+    while (auto item_opt = subtitle_pkt_queue_.try_pop()) {
+        demux::QueuedPacket item = std::move(*item_opt);
+        if (item.kind == demux::PacketKind::Flush) {
+            ass_renderer_.flush_events();
+            continue;
+        }
+        if (item.kind != demux::PacketKind::Media || !item.packet ||
+            item.seek_epoch < active_epoch) {
+            continue;
+        }
+        if (item.packet->data != nullptr && item.packet->size > 0) {
+            const int64_t pts_ns = demux::pts_to_ns(item.packet->pts, sub_tb);
+            const int64_t dur_ns =
+                item.packet->duration > 0 ? demux::pts_to_ns(item.packet->duration, sub_tb) : 0;
+            ass_renderer_.process_packet(
+                std::span<const uint8_t>(item.packet->data, static_cast<size_t>(item.packet->size)),
+                pts_ns,
+                dur_ns);
+        }
+    }
+
+    const int64_t pts_ns = has_audio_ ? clock_.now_ns() : video_only_base_pts_ns_;
+    (void)ass_renderer_.render(pts_ns, display_w, display_h, subtitle_overlay_);
+    return subtitle_overlay_.has_content ? &subtitle_overlay_ : nullptr;
 }
 
 bool PlaybackEngine::is_eof() const noexcept {
@@ -318,6 +537,13 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     s.pixel_format = last_pixel_format_.load(std::memory_order_acquire);
     s.color_space = last_color_space_.load(std::memory_order_acquire);
     s.color_transfer = last_color_transfer_.load(std::memory_order_acquire);
+    s.pacer = pacer_.telemetry();
+    s.active_audio_track = active_audio_track_.load(std::memory_order_acquire);
+    s.audio_track_count = static_cast<int32_t>(media_source_.info().audio_tracks.size());
+    s.active_subtitle_track = active_subtitle_track_.load(std::memory_order_acquire);
+    s.subtitle_track_count = static_cast<int32_t>(media_source_.info().subtitle_tracks.size());
+    s.chapter_count = static_cast<int32_t>(media_source_.info().chapters.size());
+    s.active_chapter = media_source_.chapter_index_at(s.position_ns);
     s.hw_decode_active = hw_decode_active_.load(std::memory_order_acquire);
     s.zero_copy_active = zero_copy_active_.load(std::memory_order_acquire);
     s.paused = paused_.load(std::memory_order_acquire);
@@ -394,6 +620,9 @@ void PlaybackEngine::demux_thread_main() {
                 if (has_audio_) {
                     audio_pkt_queue_.flush_and_push_marker(epoch);
                 }
+                if (subtitles_enabled_) {
+                    subtitle_pkt_queue_.flush_and_push_marker(epoch);
+                }
             }
             continue;
         }
@@ -437,6 +666,9 @@ void PlaybackEngine::demux_thread_main() {
                     demux::QueuedPacket{std::move(pkt), epoch, demux::PacketKind::Media})) {
                 break;
             }
+        } else if (subtitles_enabled_ && stream_idx == media_source_.subtitle_stream_index()) {
+            (void)subtitle_pkt_queue_.push(
+                demux::QueuedPacket{std::move(pkt), epoch, demux::PacketKind::Media});
         }
     }
 }
@@ -514,9 +746,10 @@ void PlaybackEngine::video_decode_thread_main() {
                 if (status == decode::DecodeStatus::FrameReady) {
                     hw_decode_active_.store(frame_handle->hw_decoded, std::memory_order_release);
                     zero_copy_active_.store(frame_handle->zero_copy, std::memory_order_release);
-                    const auto reported_fmt = frame_handle->format == decode::PixelFormat::D3D11Shared
-                                                  ? frame_handle->hw_surface_format
-                                                  : frame_handle->format;
+                    const auto reported_fmt =
+                        frame_handle->format == decode::PixelFormat::D3D11Shared
+                            ? frame_handle->hw_surface_format
+                            : frame_handle->format;
                     last_pixel_format_.store(reported_fmt, std::memory_order_release);
                     last_color_space_.store(frame_handle->color_space, std::memory_order_release);
                     last_color_transfer_.store(frame_handle->color_transfer,
@@ -570,7 +803,19 @@ void PlaybackEngine::audio_decode_thread_main() {
 
         demux::QueuedPacket item = std::move(*item_opt);
         if (item.kind == demux::PacketKind::Flush) {
-            audio_decoder_.flush();
+            const int32_t reopen_stream =
+                pending_audio_stream_reopen_.exchange(-1, std::memory_order_acq_rel);
+            if (reopen_stream >= 0) {
+                if (const AVStream* st = media_source_.stream_at(reopen_stream); st != nullptr) {
+                    auto res = audio_decoder_.open(st, audio_out_rate_, audio_out_channels_);
+                    if (res.is_err()) {
+                        core::Logger::warn("decode.audio", res.error().message);
+                    }
+                }
+            } else {
+                audio_decoder_.flush();
+            }
+
             local_epoch = item.seek_epoch;
             audio_eof_.store(false, std::memory_order_release);
             audio_clock_primed_.store(false, std::memory_order_release);

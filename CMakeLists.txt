@@ -96,6 +96,8 @@ target_link_libraries(koyuki_core PRIVATE koyuki_warnings)
 add_library(koyuki_sync STATIC
     src/sync/av_synchronizer.hpp
     src/sync/av_synchronizer.cpp
+    src/sync/frame_pacer.hpp
+    src/sync/frame_pacer.cpp
 )
 add_library(koyuki::sync ALIAS koyuki_sync)
 target_link_libraries(koyuki_sync
@@ -130,6 +132,20 @@ if(UNIX AND NOT APPLE)
 endif()
 
 find_package(FFmpeg REQUIRED)
+find_package(Libass REQUIRED)
+
+add_library(koyuki_subtitles STATIC
+    src/subtitles/ass_renderer.hpp
+    src/subtitles/ass_renderer.cpp
+)
+add_library(koyuki::subtitles ALIAS koyuki_subtitles)
+target_link_libraries(koyuki_subtitles
+    PUBLIC
+        koyuki::core
+    PRIVATE
+        Libass::Libass
+        koyuki_warnings
+)
 
 add_library(koyuki_engine STATIC
     src/demux/ffmpeg_raii.hpp
@@ -152,6 +168,7 @@ target_link_libraries(koyuki_engine
         koyuki::core
         koyuki::sync
         koyuki::audio
+        koyuki::subtitles
         FFmpeg::FFmpeg
     PRIVATE
         koyuki_warnings
@@ -160,7 +177,7 @@ if(WIN32)
     target_link_libraries(koyuki_engine PRIVATE d3d11 dxgi)
 endif()
 
-function(koyuki_copy_ffmpeg_dlls target_name)
+function(koyuki_copy_runtime_dlls target_name)
     if(WIN32 AND FFMPEG_BIN_DIR AND EXISTS "${FFMPEG_BIN_DIR}")
         file(GLOB _ffmpeg_dlls "${FFMPEG_BIN_DIR}/*.dll")
         if(_ffmpeg_dlls)
@@ -171,6 +188,14 @@ function(koyuki_copy_ffmpeg_dlls target_name)
                 COMMENT "Copying FFmpeg runtime DLLs for ${target_name}"
             )
         endif()
+    endif()
+    if(WIN32 AND LIBASS_DLL AND EXISTS "${LIBASS_DLL}")
+        add_custom_command(TARGET ${target_name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${LIBASS_DLL}"
+                $<TARGET_FILE_DIR:${target_name}>
+            COMMENT "Copying libass runtime DLL for ${target_name}"
+        )
     endif()
 endfunction()
 
@@ -244,6 +269,7 @@ set(_koyuki_shader_headers "")
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/yuv_to_rgb.comp" yuv_to_rgb_comp_spv)
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert" present_vert_spv)
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag" present_frag_spv)
+koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/subtitle_blend.frag" subtitle_blend_frag_spv)
 
 add_library(koyuki_shaders INTERFACE ${_koyuki_shader_headers})
 target_include_directories(koyuki_shaders
@@ -290,7 +316,7 @@ if(KOYUKI_BUILD_APP)
             koyuki_warnings
             ${_koyuki_sdl3_target}
     )
-    koyuki_copy_ffmpeg_dlls(koyukiplay)
+    koyuki_copy_runtime_dlls(koyukiplay)
 endif()
 
 if(KOYUKI_BUILD_TESTS)

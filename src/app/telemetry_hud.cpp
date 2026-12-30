@@ -97,6 +97,10 @@ void TelemetryHud::build_frame(std::string_view filename,
             ImGui::Text("Render   : %.1f FPS  |  GPU YUV Pass: %.3f ms",
                         render_fps,
                         gpu.yuv_pass_ms);
+            ImGui::Text("Pacer    : %.1f Hz | Jitter %.2f ms | Interp %s [T]",
+                        st.pacer.display_hz,
+                        st.pacer.frame_jitter_ms,
+                        st.pacer.interpolation_enabled ? "ON" : "OFF");
             ImGui::Text("A/V Drift: %+.2f ms  |  Dropped: %llu",
                         st.av_drift_ms,
                         static_cast<unsigned long long>(st.dropped_frames));
@@ -104,6 +108,48 @@ void TelemetryHud::build_frame(std::string_view filename,
                         st.video_queue_fill,
                         PlaybackEngine::kVideoQueueSlots,
                         st.audio_ring_fill_pct);
+
+            ImGui::Separator();
+
+            if (st.chapter_count > 0 && st.active_chapter >= 0 &&
+                static_cast<size_t>(st.active_chapter) < media_info.chapters.size()) {
+                ImGui::Text("Chapter  : [%d/%d] %s  (PgUp/PgDn)",
+                            st.active_chapter + 1,
+                            st.chapter_count,
+                            media_info.chapters[static_cast<size_t>(st.active_chapter)].title.c_str());
+            } else {
+                ImGui::Text("Chapter  : None");
+            }
+
+            if (st.audio_track_count > 0 && st.active_audio_track >= 0 &&
+                static_cast<size_t>(st.active_audio_track) < media_info.audio_tracks.size()) {
+                const auto& at =
+                    media_info.audio_tracks[static_cast<size_t>(st.active_audio_track)];
+                ImGui::Text("Audio [A]: [%d/%d] %s (%s %dch)",
+                            st.active_audio_track + 1,
+                            st.audio_track_count,
+                            at.language.empty() ? "und" : at.language.c_str(),
+                            at.codec.c_str(),
+                            at.channels);
+            }
+
+            if (st.subtitle_track_count > 0) {
+                if (st.active_subtitle_track >= 0 &&
+                    static_cast<size_t>(st.active_subtitle_track) <
+                        media_info.subtitle_tracks.size()) {
+                    const auto& sub_t =
+                        media_info.subtitle_tracks[static_cast<size_t>(st.active_subtitle_track)];
+                    ImGui::Text("Sub   [S]: [%d/%d] %s (%s)",
+                                st.active_subtitle_track + 1,
+                                st.subtitle_track_count,
+                                sub_t.language.empty() ? "und" : sub_t.language.c_str(),
+                                sub_t.codec.c_str());
+                } else {
+                    ImGui::Text("Sub   [S]: Off (%d available)", st.subtitle_track_count);
+                }
+            } else {
+                ImGui::Text("Sub   [S]: None");
+            }
 
             ImGui::Separator();
 

@@ -27,7 +27,8 @@ PlaybackEngine::~PlaybackEngine() noexcept {
     close();
 }
 
-core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path) {
+core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
+                                                    PlaybackOptions options) {
     close();
 
     auto open_res = media_source_.open(utf8_path);
@@ -40,7 +41,17 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path) 
     has_audio_ = media_source_.audio_stream() != nullptr;
 
     if (has_video_) {
-        auto vres = video_decoder_.open(media_source_.video_stream());
+        decode::HwContext* hw_ptr = nullptr;
+        if (options.enable_hw_decode) {
+            if (auto hw_res = hw_ctx_.initialize(); hw_res.is_ok()) {
+                hw_ptr = &hw_ctx_;
+            } else {
+                core::Logger::info("app", "HW decode unavailable; using multi-thread SW decode");
+            }
+        }
+
+        auto vres = video_decoder_.open(
+            media_source_.video_stream(), hw_ptr, options.prefer_zero_copy);
         if (vres.is_err()) {
             close();
             return vres.error();
@@ -152,9 +163,12 @@ void PlaybackEngine::close() noexcept {
     audio_ring_.reset();
 
     video_decoder_.close();
+    hw_ctx_.shutdown();
     audio_decoder_.close();
     media_source_.close();
 
+    hw_decode_active_.store(false, std::memory_order_release);
+    zero_copy_active_.store(false, std::memory_order_release);
     has_video_ = false;
     has_audio_ = false;
 }
@@ -300,6 +314,12 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     s.video_queue_fill = static_cast<uint32_t>(ready_video_slots_.available_read());
     s.audio_ring_fill_pct = static_cast<uint32_t>(
         (audio_ring_.available_read() * 100U) / kAudioRingSamples);
+    s.hw_backend = hw_ctx_.backend();
+    s.pixel_format = last_pixel_format_.load(std::memory_order_acquire);
+    s.color_space = last_color_space_.load(std::memory_order_acquire);
+    s.color_transfer = last_color_transfer_.load(std::memory_order_acquire);
+    s.hw_decode_active = hw_decode_active_.load(std::memory_order_acquire);
+    s.zero_copy_active = zero_copy_active_.load(std::memory_order_acquire);
     s.paused = paused_.load(std::memory_order_acquire);
     s.eof = is_eof();
     return s;
@@ -492,6 +512,16 @@ void PlaybackEngine::video_decode_thread_main() {
 
                 const decode::DecodeStatus status = recv_res.value();
                 if (status == decode::DecodeStatus::FrameReady) {
+                    hw_decode_active_.store(frame_handle->hw_decoded, std::memory_order_release);
+                    zero_copy_active_.store(frame_handle->zero_copy, std::memory_order_release);
+                    const auto reported_fmt = frame_handle->format == decode::PixelFormat::D3D11Shared
+                                                  ? frame_handle->hw_surface_format
+                                                  : frame_handle->format;
+                    last_pixel_format_.store(reported_fmt, std::memory_order_release);
+                    last_color_space_.store(frame_handle->color_space, std::memory_order_release);
+                    last_color_transfer_.store(frame_handle->color_transfer,
+                                               std::memory_order_release);
+
                     // Only pop from free_video_slots_ (strict SPSC consumer) when ready to publish.
                     uint32_t slot_idx = 0;
                     while (!free_video_slots_.try_pop(slot_idx)) {

@@ -6,6 +6,7 @@
 #include "core/result.hpp"
 #include "core/spsc_ring_buffer.hpp"
 #include "decode/audio_decoder.hpp"
+#include "decode/hw_context.hpp"
 #include "decode/video_decoder.hpp"
 #include "demux/media_source.hpp"
 #include "demux/packet_queue.hpp"
@@ -20,6 +21,11 @@
 
 namespace koyuki::app {
 
+struct PlaybackOptions {
+    bool enable_hw_decode{true};
+    bool prefer_zero_copy{true};
+};
+
 struct PlaybackStats {
     int64_t position_ns{0};
     int64_t duration_ns{0};
@@ -29,6 +35,12 @@ struct PlaybackStats {
     uint64_t dropped_frames{0};
     uint32_t video_queue_fill{0};
     uint32_t audio_ring_fill_pct{0};
+    decode::HwBackend hw_backend{decode::HwBackend::None};
+    decode::PixelFormat pixel_format{decode::PixelFormat::YUV420P8};
+    decode::ColorSpace color_space{decode::ColorSpace::BT709};
+    decode::ColorTransfer color_transfer{decode::ColorTransfer::SDR};
+    bool hw_decode_active{false};
+    bool zero_copy_active{false};
     bool paused{false};
     bool eof{false};
 };
@@ -47,8 +59,13 @@ public:
     PlaybackEngine(const PlaybackEngine&) = delete;
     PlaybackEngine& operator=(const PlaybackEngine&) = delete;
 
-    [[nodiscard]] core::Result<demux::MediaInfo> open(std::string_view utf8_path);
+    [[nodiscard]] core::Result<demux::MediaInfo> open(std::string_view utf8_path,
+                                                      PlaybackOptions options = {});
     void close() noexcept;
+
+    [[nodiscard]] decode::AdapterLuid hw_adapter_luid() const noexcept {
+        return hw_ctx_.adapter_luid();
+    }
 
     void play() noexcept;
     void pause() noexcept;
@@ -81,6 +98,7 @@ private:
     void drain_video_slots() noexcept;
 
     demux::MediaSource media_source_{};
+    decode::HwContext hw_ctx_{};
     decode::VideoDecoder video_decoder_{};
     decode::AudioDecoder audio_decoder_{};
     sync::AvSynchronizer sync_{};
@@ -110,6 +128,11 @@ private:
     std::atomic<bool> demux_eof_{false};
     std::atomic<bool> video_eof_{false};
     std::atomic<bool> audio_eof_{false};
+    std::atomic<bool> hw_decode_active_{false};
+    std::atomic<bool> zero_copy_active_{false};
+    std::atomic<decode::PixelFormat> last_pixel_format_{decode::PixelFormat::YUV420P8};
+    std::atomic<decode::ColorSpace> last_color_space_{decode::ColorSpace::BT709};
+    std::atomic<decode::ColorTransfer> last_color_transfer_{decode::ColorTransfer::SDR};
 
     // Fallback monotonic anchor for video-only files with no audio stream.
     bool has_audio_{false};

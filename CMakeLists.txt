@@ -13,7 +13,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(KOYUKI_BUILD_APP "Build standalone SDL3 koyukiplay executable" ON)
+option(KOYUKI_BUILD_APP "Build standalone SDL3 + Vulkan 1.3 koyukiplay executable" ON)
 option(KOYUKI_BUILD_TESTS "Build KoyukiPlay unit and integration tests" ON)
 option(KOYUKI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(KOYUKI_ENABLE_ASAN "Enable AddressSanitizer" OFF)
@@ -41,7 +41,7 @@ else()
     )
 endif()
 
-# Apply sanitizer flags globally to C++ targets so fetched C++ dependencies (Catch2)
+# Apply sanitizer flags globally to C++ targets so fetched C++ dependencies (Catch2, ImGui)
 # share the same STL annotation ABI (MSVC /fsanitize=address) and instrumentation.
 if(MSVC)
     if(KOYUKI_ENABLE_ASAN)
@@ -67,6 +67,8 @@ else()
         add_link_options("-fsanitize=${_koyuki_san_csv}")
     endif()
 endif()
+
+include(FetchContent)
 
 # ---------------------------------------------------------------------------
 # Phase 0: Core primitives (strictly free of FFmpeg, SDL3, and Vulkan — PRD §10.2)
@@ -101,9 +103,6 @@ target_link_libraries(koyuki_sync
     PRIVATE koyuki_warnings
 )
 
-include(FetchContent)
-
-# miniaudio (single-header Phase 1 bootstrap audio backend)
 FetchContent_Declare(
     miniaudio
     GIT_REPOSITORY https://github.com/mackron/miniaudio.git
@@ -138,6 +137,8 @@ add_library(koyuki_engine STATIC
     src/demux/media_source.hpp
     src/demux/media_source.cpp
     src/decode/video_frame.hpp
+    src/decode/hw_context.hpp
+    src/decode/hw_context.cpp
     src/decode/video_decoder.hpp
     src/decode/video_decoder.cpp
     src/decode/audio_decoder.hpp
@@ -155,6 +156,9 @@ target_link_libraries(koyuki_engine
     PRIVATE
         koyuki_warnings
 )
+if(WIN32)
+    target_link_libraries(koyuki_engine PRIVATE d3d11 dxgi)
+endif()
 
 function(koyuki_copy_ffmpeg_dlls target_name)
     if(WIN32 AND FFMPEG_BIN_DIR AND EXISTS "${FFMPEG_BIN_DIR}")
@@ -170,29 +174,121 @@ function(koyuki_copy_ffmpeg_dlls target_name)
     endif()
 endfunction()
 
-if(KOYUKI_BUILD_APP)
-    find_package(SDL3 QUIET)
-    if(NOT SDL3_FOUND)
-        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-        set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(
-            SDL3
-            GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-            GIT_TAG release-3.2.10
-            GIT_SHALLOW TRUE
-        )
-        FetchContent_MakeAvailable(SDL3)
-    endif()
+# ---------------------------------------------------------------------------
+# Phase 2: SDL3, Vulkan 1.3 (Vulkan-Headers + volk), SPIR-V Shaders, Dear ImGui
+# ---------------------------------------------------------------------------
+find_package(SDL3 QUIET)
+if(NOT SDL3_FOUND)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SDL3
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-3.2.10
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL3)
+endif()
 
-    add_executable(koyukiplay src/app/main.cpp)
+set(_koyuki_sdl3_target $<IF:$<TARGET_EXISTS:SDL3::SDL3-static>,SDL3::SDL3-static,SDL3::SDL3>)
+
+FetchContent_Declare(
+    vulkan_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+    GIT_TAG vulkan-sdk-1.3.296.0
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(vulkan_headers)
+
+set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
+set(VOLK_HEADERS_ONLY ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    volk
+    GIT_REPOSITORY https://github.com/zeux/volk.git
+    GIT_TAG vulkan-sdk-1.3.296.0
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(volk)
+
+FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.8
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(imgui)
+
+add_library(koyuki_imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
+)
+target_include_directories(koyuki_imgui
+    SYSTEM PUBLIC
+        "${imgui_SOURCE_DIR}"
+        "${imgui_SOURCE_DIR}/backends"
+        "${vulkan_headers_SOURCE_DIR}/include"
+        "${volk_SOURCE_DIR}"
+)
+target_compile_definitions(koyuki_imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
+target_link_libraries(koyuki_imgui PUBLIC ${_koyuki_sdl3_target})
+
+include(CompileShaders)
+set(_koyuki_shader_headers "")
+koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/yuv_to_rgb.comp" yuv_to_rgb_comp_spv)
+koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert" present_vert_spv)
+koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag" present_frag_spv)
+
+add_library(koyuki_shaders INTERFACE ${_koyuki_shader_headers})
+target_include_directories(koyuki_shaders
+    INTERFACE "${CMAKE_BINARY_DIR}/generated/shaders"
+)
+
+add_library(koyuki_gpu STATIC
+    src/gpu/vulkan_renderer.hpp
+    src/gpu/vulkan_renderer.cpp
+    ${_koyuki_shader_headers}
+)
+add_library(koyuki::gpu ALIAS koyuki_gpu)
+target_include_directories(koyuki_gpu
+    SYSTEM PRIVATE
+        "${vulkan_headers_SOURCE_DIR}/include"
+        "${volk_SOURCE_DIR}"
+)
+target_compile_definitions(koyuki_gpu PRIVATE KOYUKI_ENABLE_IMGUI=1)
+target_link_libraries(koyuki_gpu
+    PUBLIC
+        koyuki::core
+        koyuki::engine
+        koyuki_shaders
+    PRIVATE
+        koyuki_warnings
+        koyuki_imgui
+        ${_koyuki_sdl3_target}
+)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(koyuki_gpu PRIVATE dl)
+endif()
+
+if(KOYUKI_BUILD_APP)
+    add_executable(koyukiplay
+        src/app/main.cpp
+        src/app/telemetry_hud.hpp
+        src/app/telemetry_hud.cpp
+    )
     target_link_libraries(koyukiplay
         PRIVATE
             koyuki::engine
+            koyuki::gpu
+            koyuki_imgui
             koyuki_warnings
-            $<IF:$<TARGET_EXISTS:SDL3::SDL3-static>,SDL3::SDL3-static,SDL3::SDL3>
+            ${_koyuki_sdl3_target}
     )
     koyuki_copy_ffmpeg_dlls(koyukiplay)
 endif()

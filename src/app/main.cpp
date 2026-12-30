@@ -1,7 +1,17 @@
 #include "app/playback_engine.hpp"
+#include "app/telemetry_hud.hpp"
 #include "core/logger.hpp"
+#include "gpu/vulkan_renderer.hpp"
 
 #include <SDL3/SDL.h>
+
+#if defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+#include <imgui_impl_sdl3.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -31,56 +41,30 @@ struct SdlWindowDeleter {
     }
 };
 
-struct SdlRendererDeleter {
-    void operator()(SDL_Renderer* r) const noexcept {
-        if (r != nullptr) {
-            SDL_DestroyRenderer(r);
-        }
-    }
-};
-
-struct SdlTextureDeleter {
-    void operator()(SDL_Texture* t) const noexcept {
-        if (t != nullptr) {
-            SDL_DestroyTexture(t);
-        }
-    }
-};
-
 using SdlWindowPtr = std::unique_ptr<SDL_Window, SdlWindowDeleter>;
-using SdlRendererPtr = std::unique_ptr<SDL_Renderer, SdlRendererDeleter>;
-using SdlTexturePtr = std::unique_ptr<SDL_Texture, SdlTextureDeleter>;
 
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
-
-[[nodiscard]] SDL_FRect compute_letterbox_rect(int win_w, int win_h, int vid_w, int vid_h) noexcept {
-    if (win_w <= 0 || win_h <= 0 || vid_w <= 0 || vid_h <= 0) {
-        return SDL_FRect{0.0f, 0.0f, static_cast<float>(win_w), static_cast<float>(win_h)};
-    }
-    const float win_aspect = static_cast<float>(win_w) / static_cast<float>(win_h);
-    const float vid_aspect = static_cast<float>(vid_w) / static_cast<float>(vid_h);
-
-    float dst_w = static_cast<float>(win_w);
-    float dst_h = static_cast<float>(win_h);
-    if (win_aspect > vid_aspect) {
-        dst_w = dst_h * vid_aspect;
-    } else {
-        dst_h = dst_w / vid_aspect;
-    }
-    const float x = (static_cast<float>(win_w) - dst_w) * 0.5f;
-    const float y = (static_cast<float>(win_h) - dst_h) * 0.5f;
-    return SDL_FRect{x, y, dst_w, dst_h};
-}
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "Usage: koyukiplay <local_media_file>\n");
+    bool force_sw = false;
+    std::string media_path;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--sw") {
+            force_sw = true;
+        } else if (media_path.empty()) {
+            media_path = arg;
+        }
+    }
+
+    if (media_path.empty()) {
+        std::fprintf(stderr, "Usage: koyukiplay [--sw] <local_media_file>\n");
         return 1;
     }
 
-    const std::string media_path = argv[1];
     const std::string filename = std::filesystem::path(media_path).filename().string();
 
     SdlContext sdl;
@@ -89,8 +73,52 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Probe HW adapter LUID up front so Vulkan selects the matching physical GPU for zero-copy.
+    koyuki::decode::AdapterLuid hw_luid{};
+    if (!force_sw) {
+        koyuki::decode::HwContext probe_hw;
+        if (probe_hw.initialize().is_ok()) {
+            hw_luid = probe_hw.adapter_luid();
+        }
+    }
+
+    SdlWindowPtr window(SDL_CreateWindow("KoyukiPlay",
+                                         1280,
+                                         720,
+                                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
+                                             SDL_WINDOW_HIGH_PIXEL_DENSITY));
+    if (!window) {
+        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    koyuki::gpu::VulkanRenderer renderer;
+    koyuki::gpu::VulkanInitConfig vk_cfg{};
+    vk_cfg.window = window.get();
+    vk_cfg.preferred_luid = hw_luid;
+
+    auto vk_res = renderer.initialize(vk_cfg);
+    if (vk_res.is_err()) {
+        std::fprintf(stderr,
+                     "Vulkan 1.3 renderer init failed: %.*s (code %d)\n",
+                     static_cast<int>(vk_res.error().message.size()),
+                     vk_res.error().message.data(),
+                     vk_res.error().native_code);
+        return 1;
+    }
+
+    auto imgui_res = renderer.init_imgui(window.get());
+    const bool imgui_ok = imgui_res.is_ok();
+    if (!imgui_ok) {
+        koyuki::core::Logger::warn("app", "Dear ImGui Telemetry HUD unavailable");
+    }
+
     koyuki::app::PlaybackEngine engine;
-    auto open_res = engine.open(media_path);
+    koyuki::app::PlaybackOptions play_opts{};
+    play_opts.enable_hw_decode = !force_sw;
+    play_opts.prefer_zero_copy = renderer.d3d11_interop_supported();
+
+    auto open_res = engine.open(media_path, play_opts);
     if (open_res.is_err()) {
         std::fprintf(stderr,
                      "Failed to open '%s': %.*s (code %d)\n",
@@ -98,39 +126,37 @@ int main(int argc, char** argv) {
                      static_cast<int>(open_res.error().message.size()),
                      open_res.error().message.data(),
                      open_res.error().native_code);
+        renderer.shutdown();
         return 1;
     }
 
     const auto& info = open_res.value();
-    const int init_w = info.width > 0 ? std::min(info.width, 1280) : 1280;
-    const int init_h = info.height > 0 ? std::min(info.height, 720) : 720;
-
-    SdlWindowPtr window(SDL_CreateWindow(
-        "KoyukiPlay", init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
-    if (!window) {
-        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
-        return 1;
+    if (info.width > 0 && info.height > 0) {
+        SDL_SetWindowSize(window.get(), std::min(info.width, 1280), std::min(info.height, 720));
     }
 
-    SdlRendererPtr renderer(SDL_CreateRenderer(window.get(), nullptr));
-    if (!renderer) {
-        std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_SetRenderVSync(renderer.get(), 1);
-
-    SdlTexturePtr texture{};
-    int tex_w = 0;
-    int tex_h = 0;
+    koyuki::app::TelemetryHud hud;
     bool fullscreen = false;
     bool running = true;
-    uint64_t last_title_update_ms = 0;
+
+    uint64_t last_title_ms = SDL_GetTicks();
+    uint64_t fps_window_start_ms = last_title_ms;
+    uint32_t fps_frames = 0;
+    double render_fps = 0.0;
 
     while (running) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
+            if (imgui_ok) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+            }
+
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                       event.type == SDL_EVENT_WINDOW_RESIZED) {
+                renderer.notify_resize(static_cast<uint32_t>(event.window.data1),
+                                       static_cast<uint32_t>(event.window.data2));
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode key = event.key.key;
                 const bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
@@ -146,6 +172,9 @@ int main(int argc, char** argv) {
                 } else if (key == SDLK_F) {
                     fullscreen = !fullscreen;
                     SDL_SetWindowFullscreen(window.get(), fullscreen);
+                    renderer.notify_resize(0, 0);
+                } else if (key == SDLK_I) {
+                    hud.toggle();
                 } else if (key == SDLK_LEFTBRACKET) {
                     engine.set_speed(engine.stats().speed - 0.25);
                 } else if (key == SDLK_RIGHTBRACKET) {
@@ -154,53 +183,43 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (auto frame = engine.poll_video_frame()) {
-            if (!texture || tex_w != frame->width || tex_h != frame->height) {
-                texture.reset(SDL_CreateTexture(renderer.get(),
-                                                SDL_PIXELFORMAT_IYUV,
-                                                SDL_TEXTUREACCESS_STREAMING,
-                                                frame->width,
-                                                frame->height));
-                tex_w = frame->width;
-                tex_h = frame->height;
-            }
+        auto frame = engine.poll_video_frame();
+        const auto st = engine.stats();
+        const auto gpu_tel = renderer.telemetry();
 
-            if (texture) {
-                SDL_UpdateYUVTexture(texture.get(),
-                                     nullptr,
-                                     frame->y_plane(),
-                                     frame->y_stride,
-                                     frame->u_plane(),
-                                     frame->u_stride,
-                                     frame->v_plane(),
-                                     frame->v_stride);
-            }
+        if (imgui_ok) {
+            hud.build_frame(filename, info, st, gpu_tel, render_fps);
         }
 
-        SDL_SetRenderDrawColor(renderer.get(), 10, 10, 12, 255);
-        SDL_RenderClear(renderer.get());
-        if (texture) {
-            int win_w = 0;
-            int win_h = 0;
-            SDL_GetRenderOutputSize(renderer.get(), &win_w, &win_h);
-            const SDL_FRect dst = compute_letterbox_rect(win_w, win_h, tex_w, tex_h);
-            SDL_RenderTexture(renderer.get(), texture.get(), nullptr, &dst);
+        auto render_res = renderer.render_frame(
+            frame ? frame.get() : nullptr,
+            imgui_ok ? &koyuki::app::TelemetryHud::record_vulkan_draw_data : nullptr,
+            nullptr);
+        if (render_res.is_err()) {
+            koyuki::core::Logger::error("gpu.vk", render_res.error().message);
         }
-        SDL_RenderPresent(renderer.get());
 
+        ++fps_frames;
         const uint64_t now_ms = SDL_GetTicks();
-        if (now_ms - last_title_update_ms >= 250) {
-            last_title_update_ms = now_ms;
-            const auto st = engine.stats();
+        if (now_ms - fps_window_start_ms >= 500) {
+            render_fps = (static_cast<double>(fps_frames) * 1000.0) /
+                         static_cast<double>(now_ms - fps_window_start_ms);
+            fps_frames = 0;
+            fps_window_start_ms = now_ms;
+        }
+
+        if (now_ms - last_title_ms >= 250) {
+            last_title_ms = now_ms;
             char title[256]{};
             std::snprintf(title,
                           sizeof(title),
-                          "KoyukiPlay — %s %s| %.2fx | drift %+.1f ms | drop %llu",
+                          "KoyukiPlay — %s %s| %s | %.2fx | drift %+.1f ms | GPU %.2f ms",
                           filename.c_str(),
                           st.paused ? "[PAUSED] " : "",
+                          st.hw_decode_active ? (st.zero_copy_active ? "HW-ZC" : "HW") : "SW",
                           st.speed,
                           st.av_drift_ms,
-                          static_cast<unsigned long long>(st.dropped_frames));
+                          gpu_tel.yuv_pass_ms);
             SDL_SetWindowTitle(window.get(), title);
         }
 
@@ -210,5 +229,6 @@ int main(int argc, char** argv) {
     }
 
     engine.close();
+    renderer.shutdown();
     return 0;
 }

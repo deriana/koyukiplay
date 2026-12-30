@@ -53,3 +53,19 @@ target_compile_definitions(test_phase1_pipeline
 )
 koyuki_copy_ffmpeg_dlls(test_phase1_pipeline)
 catch_discover_tests(test_phase1_pipeline)
+
+add_executable(test_phase2_gpu_decode test_phase2_gpu_decode.cpp)
+target_link_libraries(test_phase2_gpu_decode
+    PRIVATE
+        koyuki::engine
+        koyuki::gpu
+        koyuki_shaders
+        Catch2::Catch2WithMain
+        koyuki_warnings
+)
+target_compile_definitions(test_phase2_gpu_decode
+    PRIVATE
+        KOYUKI_TEST_MEDIA_DIR="${CMAKE_SOURCE_DIR}/tests/media"
+)
+koyuki_copy_ffmpeg_dlls(test_phase2_gpu_decode)
+catch_discover_tests(test_phase2_gpu_decode)

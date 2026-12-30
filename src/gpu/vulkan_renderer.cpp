@@ -33,6 +33,7 @@
 
 #include "present_frag_spv.hpp"
 #include "present_vert_spv.hpp"
+#include "subtitle_blend_frag_spv.hpp"
 #include "yuv_to_rgb_comp_spv.hpp"
 
 #include <algorithm>
@@ -63,6 +64,8 @@ struct PresentPushConstants {
     float scale_y{1.0f};
     float offset_x{0.0f};
     float offset_y{0.0f};
+    float blend_alpha{1.0f};
+    float pad{0.0f};
 };
 
 struct AllocatedImage {
@@ -264,13 +267,25 @@ struct VulkanRenderer::Impl {
     VkPipelineLayout present_pipe_layout{VK_NULL_HANDLE};
     VkPipeline present_pipeline{VK_NULL_HANDLE};
 
+    // GPU subtitle alpha-compositing pipeline (present.vert / subtitle_blend.frag)
+    VkDescriptorSetLayout subtitle_set_layout{VK_NULL_HANDLE};
+    VkPipelineLayout subtitle_pipe_layout{VK_NULL_HANDLE};
+    VkPipeline subtitle_pipeline{VK_NULL_HANDLE};
+    std::array<VkDescriptorSet, kFramesInFlight> subtitle_sets{};
+    AllocatedImage subtitle_image{};
+    StagingBuffer subtitle_staging{};
+    uint64_t uploaded_sub_generation{0};
+    bool has_subtitle_content{false};
+
     // ImGui descriptor pool
     VkDescriptorPool imgui_pool{VK_NULL_HANDLE};
 
-    // Video plane textures (CPU upload path) + RGBA16F compute target
+    // Video plane textures (CPU upload path) + double-buffered RGBA16F compute targets (curr/prev)
     std::array<AllocatedImage, 3> plane_images{};
     AllocatedImage dummy_plane{}; // 1x1 fallback bound to unused plane 2 in NV12/P010 mode
-    AllocatedImage rgba_output{};
+    std::array<AllocatedImage, 2> rgba_outputs{};
+    uint32_t curr_rgba_idx{0};
+    bool has_prev_frame{false};
     decode::PixelFormat active_upload_fmt{decode::PixelFormat::YUV420P8};
     uint32_t video_width{0};
     uint32_t video_height{0};
@@ -429,19 +444,23 @@ struct VulkanRenderer::Impl {
             return core::Error{core::ErrorCode::InvalidArgument, "zero video dimensions"};
         }
 
-        if (rgba_output.width != w || rgba_output.height != h) {
+        if (rgba_outputs[0].width != w || rgba_outputs[0].height != h) {
             vkDeviceWaitIdle(device);
-            auto res = create_image_2d(
-                rgba_output,
-                w,
-                h,
-                VK_FORMAT_R16G16B16A16_SFLOAT,
-                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-            if (res.is_err()) {
-                return res.error();
+            for (auto& target : rgba_outputs) {
+                auto res = create_image_2d(
+                    target,
+                    w,
+                    h,
+                    VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                if (res.is_err()) {
+                    return res.error();
+                }
             }
             video_width = w;
             video_height = h;
+            curr_rgba_idx = 0;
+            has_prev_frame = false;
         }
 
         if (fmt == decode::PixelFormat::D3D11Shared) {
@@ -808,18 +827,22 @@ struct VulkanRenderer::Impl {
             return vk_error(res, "vkCreateComputePipelines failed");
         }
 
-        // 3. Graphics present pipeline (only needed when presenting to a swapchain)
+        // 3. Graphics present & GPU subtitle blend pipelines (only needed with a swapchain)
         if (!headless) {
-            VkDescriptorSetLayoutBinding pres_binding{};
-            pres_binding.binding = 0;
-            pres_binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            pres_binding.descriptorCount = 1;
-            pres_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            std::array<VkDescriptorSetLayoutBinding, 2> pres_bindings{};
+            pres_bindings[0].binding = 0;
+            pres_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            pres_bindings[0].descriptorCount = 1;
+            pres_bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            pres_bindings[1].binding = 1;
+            pres_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            pres_bindings[1].descriptorCount = 1;
+            pres_bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
             VkDescriptorSetLayoutCreateInfo pres_set_info{};
             pres_set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            pres_set_info.bindingCount = 1;
-            pres_set_info.pBindings = &pres_binding;
+            pres_set_info.bindingCount = static_cast<uint32_t>(pres_bindings.size());
+            pres_set_info.pBindings = pres_bindings.data();
             res = vkCreateDescriptorSetLayout(device, &pres_set_info, nullptr, &present_set_layout);
             if (res != VK_SUCCESS) {
                 return vk_error(res, "vkCreateDescriptorSetLayout(present) failed");
@@ -925,23 +948,76 @@ struct VulkanRenderer::Impl {
 
             res = vkCreateGraphicsPipelines(
                 device, VK_NULL_HANDLE, 1, &gfx, nullptr, &present_pipeline);
-            vkDestroyShaderModule(device, vert_mod, nullptr);
             vkDestroyShaderModule(device, frag_mod, nullptr);
             if (res != VK_SUCCESS) {
+                vkDestroyShaderModule(device, vert_mod, nullptr);
                 return vk_error(res, "vkCreateGraphicsPipelines(present) failed");
+            }
+
+            // Subtitle premultiplied-alpha blend pipeline
+            VkDescriptorSetLayoutBinding sub_binding{};
+            sub_binding.binding = 0;
+            sub_binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            sub_binding.descriptorCount = 1;
+            sub_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+            VkDescriptorSetLayoutCreateInfo sub_set_info{};
+            sub_set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            sub_set_info.bindingCount = 1;
+            sub_set_info.pBindings = &sub_binding;
+            res = vkCreateDescriptorSetLayout(device, &sub_set_info, nullptr, &subtitle_set_layout);
+            if (res != VK_SUCCESS) {
+                vkDestroyShaderModule(device, vert_mod, nullptr);
+                return vk_error(res, "vkCreateDescriptorSetLayout(subtitle) failed");
+            }
+
+            VkPipelineLayoutCreateInfo sub_pl_info{};
+            sub_pl_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            sub_pl_info.setLayoutCount = 1;
+            sub_pl_info.pSetLayouts = &subtitle_set_layout;
+            res = vkCreatePipelineLayout(device, &sub_pl_info, nullptr, &subtitle_pipe_layout);
+            if (res != VK_SUCCESS) {
+                vkDestroyShaderModule(device, vert_mod, nullptr);
+                return vk_error(res, "vkCreatePipelineLayout(subtitle) failed");
+            }
+
+            auto sub_frag_res = create_shader_module(shaders::subtitle_blend_frag_spv.data(),
+                                                     shaders::subtitle_blend_frag_spv.size());
+            if (sub_frag_res.is_err()) {
+                vkDestroyShaderModule(device, vert_mod, nullptr);
+                return sub_frag_res.error();
+            }
+            VkShaderModule sub_frag_mod = sub_frag_res.value();
+            stages[1].module = sub_frag_mod;
+
+            cb_att.blendEnable = VK_TRUE;
+            cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cb_att.colorBlendOp = VK_BLEND_OP_ADD;
+            cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
+            gfx.layout = subtitle_pipe_layout;
+
+            res = vkCreateGraphicsPipelines(
+                device, VK_NULL_HANDLE, 1, &gfx, nullptr, &subtitle_pipeline);
+            vkDestroyShaderModule(device, sub_frag_mod, nullptr);
+            vkDestroyShaderModule(device, vert_mod, nullptr);
+            if (res != VK_SUCCESS) {
+                return vk_error(res, "vkCreateGraphicsPipelines(subtitle) failed");
             }
         }
 
         // 4. Descriptor pool + per-frame descriptor sets
         std::array<VkDescriptorPoolSize, 2> pool_sizes{};
         pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        pool_sizes[0].descriptorCount = kFramesInFlight * 4;
+        pool_sizes[0].descriptorCount = kFramesInFlight * 8;
         pool_sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         pool_sizes[1].descriptorCount = kFramesInFlight;
 
         VkDescriptorPoolCreateInfo dp_info{};
         dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dp_info.maxSets = kFramesInFlight * 2;
+        dp_info.maxSets = kFramesInFlight * 3;
         dp_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
         dp_info.pPoolSizes = pool_sizes.data();
         res = vkCreateDescriptorPool(device, &dp_info, nullptr, &descriptor_pool);
@@ -972,6 +1048,18 @@ struct VulkanRenderer::Impl {
             res = vkAllocateDescriptorSets(device, &alloc_pres, present_sets.data());
             if (res != VK_SUCCESS) {
                 return vk_error(res, "vkAllocateDescriptorSets(present) failed");
+            }
+
+            std::array<VkDescriptorSetLayout, kFramesInFlight> sub_layouts{};
+            sub_layouts.fill(subtitle_set_layout);
+            VkDescriptorSetAllocateInfo alloc_sub{};
+            alloc_sub.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            alloc_sub.descriptorPool = descriptor_pool;
+            alloc_sub.descriptorSetCount = kFramesInFlight;
+            alloc_sub.pSetLayouts = sub_layouts.data();
+            res = vkAllocateDescriptorSets(device, &alloc_sub, subtitle_sets.data());
+            if (res != VK_SUCCESS) {
+                return vk_error(res, "vkAllocateDescriptorSets(subtitle) failed");
             }
         }
 
@@ -1106,12 +1194,19 @@ struct VulkanRenderer::Impl {
             }
         }
 
+        // Flip double-buffered RGBA16F target so previous frame stays resident for interpolation.
+        if (has_frame) {
+            curr_rgba_idx = 1u - curr_rgba_idx;
+            has_prev_frame = true;
+        }
+        AllocatedImage& dst_rgba = rgba_outputs[curr_rgba_idx];
+
         // Update compute descriptors for this frame-in-flight slot.
         std::array<VkDescriptorImageInfo, 4> img_infos{};
         img_infos[0] = {linear_sampler, view0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         img_infos[1] = {linear_sampler, view1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         img_infos[2] = {linear_sampler, view2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        img_infos[3] = {VK_NULL_HANDLE, rgba_output.view, VK_IMAGE_LAYOUT_GENERAL};
+        img_infos[3] = {VK_NULL_HANDLE, dst_rgba.view, VK_IMAGE_LAYOUT_GENERAL};
 
         std::array<VkWriteDescriptorSet, 4> writes{};
         for (uint32_t i = 0; i < 4; ++i) {
@@ -1127,8 +1222,8 @@ struct VulkanRenderer::Impl {
             device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
         cmd_transition_image(cmd,
-                             rgba_output.image,
-                             rgba_output.layout,
+                             dst_rgba.image,
+                             dst_rgba.layout,
                              VK_IMAGE_LAYOUT_GENERAL,
                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
@@ -1163,15 +1258,88 @@ struct VulkanRenderer::Impl {
         }
 
         cmd_transition_image(cmd,
-                             rgba_output.image,
+                             dst_rgba.image,
                              VK_IMAGE_LAYOUT_GENERAL,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        rgba_output.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        dst_rgba.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         has_frame = true;
+        return core::Result<void>::ok();
+    }
+
+    // Uploads premultiplied RGBA8 subtitle overlay only when libass generation changed.
+    [[nodiscard]] core::Result<void> record_subtitle_upload(VkCommandBuffer cmd,
+                                                            const sub::SubtitleOverlay& overlay) {
+        if (!overlay.has_content || overlay.width == 0 || overlay.height == 0 ||
+            overlay.rgba.empty()) {
+            has_subtitle_content = false;
+            uploaded_sub_generation = overlay.generation;
+            return core::Result<void>::ok();
+        }
+
+        if (overlay.generation == uploaded_sub_generation &&
+            subtitle_image.width == overlay.width && subtitle_image.height == overlay.height &&
+            subtitle_image.image != VK_NULL_HANDLE) {
+            has_subtitle_content = true;
+            return core::Result<void>::ok();
+        }
+
+        if (subtitle_image.width != overlay.width || subtitle_image.height != overlay.height ||
+            subtitle_image.image == VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(device);
+            auto img_res = create_image_2d(
+                subtitle_image,
+                overlay.width,
+                overlay.height,
+                VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            if (img_res.is_err()) {
+                return img_res.error();
+            }
+        }
+
+        const size_t total_bytes =
+            static_cast<size_t>(overlay.width) * static_cast<size_t>(overlay.height) * 4U;
+        auto stg_res = ensure_staging_buffer(subtitle_staging, static_cast<VkDeviceSize>(total_bytes));
+        if (stg_res.is_err()) {
+            return stg_res.error();
+        }
+        std::memcpy(subtitle_staging.mapped, overlay.rgba.data(), total_bytes);
+
+        cmd_transition_image(cmd,
+                             subtitle_image.image,
+                             subtitle_image.layout,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                             VK_PIPELINE_STAGE_2_COPY_BIT,
+                             VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {overlay.width, overlay.height, 1};
+        vkCmdCopyBufferToImage(cmd,
+                               subtitle_staging.buffer,
+                               subtitle_image.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1,
+                               &region);
+
+        cmd_transition_image(cmd,
+                             subtitle_image.image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                             VK_PIPELINE_STAGE_2_COPY_BIT,
+                             VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        subtitle_image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        uploaded_sub_generation = overlay.generation;
+        has_subtitle_content = true;
         return core::Result<void>::ok();
     }
 };
@@ -1499,7 +1667,11 @@ void VulkanRenderer::shutdown() noexcept {
             p.destroy(impl_->device);
         }
         impl_->dummy_plane.destroy(impl_->device);
-        impl_->rgba_output.destroy(impl_->device);
+        for (auto& r : impl_->rgba_outputs) {
+            r.destroy(impl_->device);
+        }
+        impl_->subtitle_image.destroy(impl_->device);
+        impl_->subtitle_staging.destroy(impl_->device);
 
         for (auto& f : impl_->frames) {
             f.staging.destroy(impl_->device);
@@ -1517,6 +1689,15 @@ void VulkanRenderer::shutdown() noexcept {
         }
         if (impl_->descriptor_pool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(impl_->device, impl_->descriptor_pool, nullptr);
+        }
+        if (impl_->subtitle_pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(impl_->device, impl_->subtitle_pipeline, nullptr);
+        }
+        if (impl_->subtitle_pipe_layout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(impl_->device, impl_->subtitle_pipe_layout, nullptr);
+        }
+        if (impl_->subtitle_set_layout != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(impl_->device, impl_->subtitle_set_layout, nullptr);
         }
         if (impl_->present_pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(impl_->device, impl_->present_pipeline, nullptr);
@@ -1661,6 +1842,8 @@ void VulkanRenderer::notify_resize(uint32_t /*width*/, uint32_t /*height*/) noex
 }
 
 core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
+                                                const sub::SubtitleOverlay* subtitle,
+                                                float temporal_blend_alpha,
                                                 OverlayRecordCallback overlay_cb,
                                                 void* overlay_user_data) {
     if (!impl_ || !impl_->initialized || impl_->headless) {
@@ -1727,6 +1910,16 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
         }
     }
 
+    if (subtitle != nullptr) {
+        auto sub_res = impl_->record_subtitle_upload(fs.cmd, *subtitle);
+        if (sub_res.is_err()) {
+            vkEndCommandBuffer(fs.cmd);
+            return sub_res.error();
+        }
+    } else {
+        impl_->has_subtitle_content = false;
+    }
+
     // Transition swapchain image UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
     cmd_transition_image(fs.cmd,
                          impl_->swapchain_images[img_index],
@@ -1763,17 +1956,28 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     VkRect2D scissor{{0, 0}, impl_->swapchain_extent};
     vkCmdSetScissor(fs.cmd, 0, 1, &scissor);
 
-    if (impl_->has_frame && impl_->rgba_output.view != VK_NULL_HANDLE) {
-        VkDescriptorImageInfo pres_img{
-            impl_->linear_sampler, impl_->rgba_output.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet pres_write{};
-        pres_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        pres_write.dstSet = impl_->present_sets[fi];
-        pres_write.dstBinding = 0;
-        pres_write.descriptorCount = 1;
-        pres_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        pres_write.pImageInfo = &pres_img;
-        vkUpdateDescriptorSets(impl_->device, 1, &pres_write, 0, nullptr);
+    const AllocatedImage& curr_rgba = impl_->rgba_outputs[impl_->curr_rgba_idx];
+    const AllocatedImage& prev_rgba =
+        impl_->has_prev_frame ? impl_->rgba_outputs[1u - impl_->curr_rgba_idx] : curr_rgba;
+
+    if (impl_->has_frame && curr_rgba.view != VK_NULL_HANDLE) {
+        std::array<VkDescriptorImageInfo, 2> pres_imgs{};
+        pres_imgs[0] = {
+            impl_->linear_sampler, curr_rgba.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        pres_imgs[1] = {
+            impl_->linear_sampler, prev_rgba.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+
+        std::array<VkWriteDescriptorSet, 2> pres_writes{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            pres_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            pres_writes[i].dstSet = impl_->present_sets[fi];
+            pres_writes[i].dstBinding = i;
+            pres_writes[i].descriptorCount = 1;
+            pres_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            pres_writes[i].pImageInfo = &pres_imgs[i];
+        }
+        vkUpdateDescriptorSets(
+            impl_->device, static_cast<uint32_t>(pres_writes.size()), pres_writes.data(), 0, nullptr);
 
         vkCmdBindPipeline(fs.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->present_pipeline);
         vkCmdBindDescriptorSets(fs.cmd,
@@ -1798,6 +2002,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
         }
         ppc.offset_x = (1.0f - ppc.scale_x) * 0.5f;
         ppc.offset_y = (1.0f - ppc.scale_y) * 0.5f;
+        ppc.blend_alpha = impl_->has_prev_frame ? std::clamp(temporal_blend_alpha, 0.0f, 1.0f) : 1.0f;
 
         vkCmdPushConstants(fs.cmd,
                            impl_->present_pipe_layout,
@@ -1805,6 +2010,33 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
                            0,
                            sizeof(ppc),
                            &ppc);
+        vkCmdDraw(fs.cmd, 3, 1, 0, 0);
+    }
+
+    // GPU-only ASS subtitle compositing at native display resolution (PRD §4.2.2).
+    if (impl_->has_subtitle_content && impl_->subtitle_image.view != VK_NULL_HANDLE &&
+        impl_->subtitle_pipeline != VK_NULL_HANDLE) {
+        VkDescriptorImageInfo sub_img{impl_->linear_sampler,
+                                      impl_->subtitle_image.view,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet sub_write{};
+        sub_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        sub_write.dstSet = impl_->subtitle_sets[fi];
+        sub_write.dstBinding = 0;
+        sub_write.descriptorCount = 1;
+        sub_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        sub_write.pImageInfo = &sub_img;
+        vkUpdateDescriptorSets(impl_->device, 1, &sub_write, 0, nullptr);
+
+        vkCmdBindPipeline(fs.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->subtitle_pipeline);
+        vkCmdBindDescriptorSets(fs.cmd,
+                                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                impl_->subtitle_pipe_layout,
+                                0,
+                                1,
+                                &impl_->subtitle_sets[fi],
+                                0,
+                                nullptr);
         vkCmdDraw(fs.cmd, 3, 1, 0, 0);
     }
 
@@ -1921,6 +2153,14 @@ bool VulkanRenderer::is_initialized() const noexcept {
 
 bool VulkanRenderer::d3d11_interop_supported() const noexcept {
     return impl_ && impl_->d3d11_interop_supported;
+}
+
+uint32_t VulkanRenderer::swapchain_width() const noexcept {
+    return impl_ ? impl_->swapchain_extent.width : 0;
+}
+
+uint32_t VulkanRenderer::swapchain_height() const noexcept {
+    return impl_ ? impl_->swapchain_extent.height : 0;
 }
 
 GpuTelemetry VulkanRenderer::telemetry() const {

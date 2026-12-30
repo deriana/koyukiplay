@@ -3,6 +3,7 @@
 #include "core/result.hpp"
 #include "decode/hw_context.hpp"
 #include "decode/video_frame.hpp"
+#include "subtitles/ass_renderer.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -59,17 +60,23 @@ public:
 
     void notify_resize(uint32_t width, uint32_t height) noexcept;
 
-    // Uploads `frame` (if non-null), dispatches yuv_to_rgb.comp, presents letterboxed frame,
+    // Uploads `frame` (if non-null) via yuv_to_rgb.comp, blends optional GPU subtitle overlay
+    // (`subtitle_blend.frag`), presents with optional temporal interpolation (`blend_alpha`),
     // and invokes optional Dear ImGui overlay recording inside the dynamic rendering pass.
-    [[nodiscard]] core::Result<void> render_frame(const decode::VideoFrame* frame,
-                                                  OverlayRecordCallback overlay_cb = nullptr,
-                                                  void* overlay_user_data = nullptr);
+    [[nodiscard]] core::Result<void> render_frame(
+        const decode::VideoFrame* frame,
+        const sub::SubtitleOverlay* subtitle = nullptr,
+        float temporal_blend_alpha = 1.0f,
+        OverlayRecordCallback overlay_cb = nullptr,
+        void* overlay_user_data = nullptr);
 
     // Executes yuv_to_rgb.comp on a frame in headless mode (no swapchain) for automated verification.
     [[nodiscard]] core::Result<void> run_headless_convert(const decode::VideoFrame& frame);
 
     [[nodiscard]] bool is_initialized() const noexcept;
     [[nodiscard]] bool d3d11_interop_supported() const noexcept;
+    [[nodiscard]] uint32_t swapchain_width() const noexcept;
+    [[nodiscard]] uint32_t swapchain_height() const noexcept;
     [[nodiscard]] GpuTelemetry telemetry() const;
 
 private:

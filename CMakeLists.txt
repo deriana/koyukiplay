@@ -389,6 +389,7 @@ if(KOYUKI_BUILD_APP)
         src/app/ui/control_bar.cpp
         src/app/ui/menus.cpp
         src/app/ui/panels.cpp
+        src/app/ui/playlist_panel.cpp
     )
     add_library(koyuki::player ALIAS koyuki_player)
     target_link_libraries(koyuki_player
@@ -505,6 +506,12 @@ if(WIN32)
     if(LIBASS_DLL AND EXISTS "${LIBASS_DLL}")
         install(FILES "${LIBASS_DLL}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
     endif()
+endif()
+
+if(UNIX AND NOT APPLE AND TARGET koyukiplay)
+    install(FILES packaging/linux/koyukiplay.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    install(FILES assets/logo/koyukiplay.svg
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
 endif()
 
 install(FILES LICENSE README.md DESTINATION ".")

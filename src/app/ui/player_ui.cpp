@@ -1,5 +1,6 @@
 #include "app/ui/player_ui.hpp"
 
+#include "app/time_text.hpp"
 #include "app/ui/icons.hpp"
 #include "app/ui/widgets.hpp"
 
@@ -30,6 +31,7 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
     handle_video_mouse(view, actions);
 
     insets_ = {};
+    draw_playlist(view, actions);
     const bool picture = view.has_media() && view.session.media_info().width > 0;
     if (!picture) {
         draw_start_screen(view, actions);
@@ -94,6 +96,10 @@ bool PlayerUi::close_top() {
         panel_ = Panel::None;
         return true;
     }
+    if (playlist_visible_) {
+        playlist_visible_ = false;
+        return true;
+    }
     return false;
 }
 
@@ -146,13 +152,14 @@ void PlayerUi::draw_start_screen(const UiView& view, ActionList& actions) {
     // The bars cover about this much at the top and bottom.
     const float top = px(36.0f);
     const float room = viewport.Size.y - top - px(112.0f);
+    const float free_width = viewport.Size.x - insets_.right;
     const float logo = std::min(px(140.0f), room - px(170.0f));
 
     ImGui::SetNextWindowPos(
-        ImVec2(viewport.Pos.x + viewport.Size.x * 0.5f, viewport.Pos.y + top + room * 0.5f),
+        ImVec2(viewport.Pos.x + free_width * 0.5f, viewport.Pos.y + top + room * 0.5f),
         ImGuiCond_Always,
         ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(viewport.Size.x, px(620.0f)), 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(free_width, px(620.0f)), 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::Begin("##start",
                  nullptr,
@@ -230,9 +237,39 @@ void PlayerUi::draw_start_screen(const UiView& view, ActionList& actions) {
             }
             ImGui::PopFont();
         }
+        if (room > px(430.0f)) {
+            draw_recent_files(view, actions, static_cast<size_t>((room - px(365.0f)) / px(36.0f)));
+        }
     }
     ImGui::End();
     ImGui::PopStyleVar();
+}
+
+void PlayerUi::draw_recent_files(const UiView& view, ActionList& actions, size_t count) {
+    const auto& entries = view.history.entries();
+    count = std::min({count, entries.size(), size_t{5}});
+    if (count == 0) {
+        return;
+    }
+    const float width = std::min(ImGui::GetContentRegionAvail().x, px(460.0f));
+    const float left =
+        ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - width) * 0.5f;
+    ImGui::Dummy(px(0.0f, 6.0f));
+    ImGui::SetCursorPosX(left);
+    ImGui::PushFont(nullptr, kSmallTextSize);
+    ImGui::TextDisabled("Recent files");
+    ImGui::PopFont();
+    for (size_t i = 0; i < count; ++i) {
+        const History::Entry& entry = entries[i];
+        ImGui::SetCursorPosX(left);
+        ImGui::PushID(static_cast<int>(i));
+        const TimeText time(entry.position_ns);
+        if (list_row(entry.name.c_str(), width, entry.position_ns > 0 ? time.c_str() : "")) {
+            actions.push_back({Command::OpenPath, 0.0, entry.path});
+        }
+        item_tooltip(entry.path.c_str());
+        ImGui::PopID();
+    }
 }
 
 } // namespace koyuki::app::ui

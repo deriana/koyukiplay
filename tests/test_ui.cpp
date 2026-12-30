@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -20,6 +21,7 @@
 #pragma warning(push, 0)
 #endif
 #include <imgui.h>
+#include <imgui_internal.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -181,6 +183,30 @@ struct ConfigFolder {
     [[nodiscard]] std::string settings() const {
         std::ifstream file(path / "settings.txt");
         return {std::istreambuf_iterator<char>(file), {}};
+    }
+};
+
+// A new folder with copies of a video under the given names.
+struct VideoFolder {
+    std::filesystem::path path{std::filesystem::temp_directory_path() / "koyuki_ui_videos"};
+
+    explicit VideoFolder(std::initializer_list<const char*> names) {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+        for (const char* name : names) {
+            std::filesystem::copy_file(koyuki::app::path_from_utf8(media("sync.mkv")),
+                                       path / koyuki::app::path_from_utf8(name));
+        }
+    }
+    ~VideoFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    VideoFolder(const VideoFolder&) = delete;
+    VideoFolder& operator=(const VideoFolder&) = delete;
+
+    [[nodiscard]] std::string file(const char* name) const {
+        return koyuki::app::path_to_utf8(path / koyuki::app::path_from_utf8(name));
     }
 };
 
@@ -457,4 +483,132 @@ TEST_CASE("The controls fit a small window and a large display scale", "[ui]") {
     Driver ui(config);
     ui.frames(20);
     (void)ui.shot("17_scale_150");
+}
+TEST_CASE("The playlist sits beside the video", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const VideoFolder videos({"雪の日 1.mkv", "雪の日 2.mkv", "雪の日 3.mkv",
+                              "A film with a name that is much too long for the panel.mkv"});
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(videos.file("雪の日 1.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    REQUIRE(ui.app.playlist().items().size() == 4);
+    REQUIRE(ui.app.renderer().video_area_width() == 1100);
+
+    ui.key(SDLK_L);
+    ui.frames(3);
+    REQUIRE(ui.app.ui().playlist_visible());
+    REQUIRE(ui.app.renderer().video_area_width() == 1100 - 330);
+    const auto row_y = [](int index) { return 88.0f + 30.0f * static_cast<float>(index); };
+    ui.move(900, row_y(3));
+    ui.frames(10);
+    (void)ui.shot("18_playlist");
+    ui.click(900, row_y(2));
+    REQUIRE(ui.app.session().filename() == "雪の日 2.mkv");
+    ui.click(1100 - 25, row_y(3)); // The cross at the end of the row
+    REQUIRE(ui.app.playlist().items().size() == 3);
+    REQUIRE(ui.app.session().filename() == "雪の日 2.mkv");
+
+    ui.key(SDLK_R, SDL_KMOD_LCTRL);
+    REQUIRE(ui.app.settings().repeat == koyuki::app::RepeatMode::All);
+    ui.key(SDLK_S, SDL_KMOD_LCTRL);
+    REQUIRE(ui.app.settings().shuffle);
+    ui.click(ui.width() - 125.0f, ui.buttons_y());
+    REQUIRE_FALSE(ui.app.ui().playlist_visible());
+    ui.frames(3);
+    REQUIRE(ui.app.renderer().video_area_width() == 1100);
+}
+
+TEST_CASE("Files continue where they were left", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const VideoFolder videos({"雪の日 1.mkv", "雪の日 2.mkv"});
+    const ConfigFolder folder;
+    {
+        std::ofstream file(folder.path / "history.txt", std::ios::binary);
+        file << "6000\t" << videos.file("雪の日 1.mkv") << "\n1000\tC:\\gone.mkv\n";
+    }
+    {
+        Driver ui(folder.config());
+        ui.frames(20);
+        (void)ui.shot("19_start_recent");
+        ui.open(videos.file("雪の日 1.mkv"));
+        REQUIRE(ui.position_s() == Catch::Approx(6.0).margin(0.5));
+        REQUIRE(ui.wait_for_picture());
+        ui.move(500, 300);
+        (void)ui.shot("20_continuing");
+        ui.open(videos.file("雪の日 2.mkv"));
+        REQUIRE(ui.position_s() < 1.0);
+    }
+    {
+        Driver ui(folder.config());
+        const auto& entries = ui.app.history().entries();
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[0].name == "雪の日 2.mkv");
+        ui.app.run_command({koyuki::app::Command::ClearHistory});
+        REQUIRE(ui.app.history().entries().empty());
+    }
+    REQUIRE(std::filesystem::file_size(folder.path / "history.txt") == 0);
+}
+
+TEST_CASE("Subtitle files are loaded by name, by hand and with a delay", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const VideoFolder videos({"雪の日 1.mkv"});
+    const auto write = [&videos](const char* name, const char* text) {
+        std::ofstream(koyuki::app::path_from_utf8(videos.file(name)), std::ios::binary)
+            << "1\n00:00:00,000 --> 00:00:09,000\n" << text << "\n";
+        return videos.file(name);
+    };
+    (void)write("雪の日 1.id.srt", "Dimuat sendiri 雪");
+    const std::string other = write("other.srt", "By hand");
+
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.app.open_files({other});
+    REQUIRE(ui.app.session().state() == PlayerState::Empty);
+
+    ui.open(videos.file("雪の日 1.mkv"));
+    auto& engine = ui.app.session().engine();
+    REQUIRE(engine.stats().subtitle_track_count == 2);
+    REQUIRE(engine.stats().active_subtitle_track == 1);
+    REQUIRE(ui.wait_for_picture());
+    ui.move(500, 300);
+    (void)ui.shot("21_subtitle_file");
+
+    ui.app.open_files({other});
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+    REQUIRE(engine.stats().active_subtitle_track == 2);
+    ui.key(SDLK_H);
+    ui.key(SDLK_H);
+    REQUIRE(engine.stats().subtitle_delay_ns == 100'000'000);
+    ui.key(SDLK_J);
+    REQUIRE(engine.stats().audio_delay_ns == -50'000'000);
+    ui.click(ui.width() - 81.0f, ui.buttons_y());
+    ui.frames(10);
+    (void)ui.shot("22_subtitle_menu");
+}
+
+TEST_CASE("The sound panel changes the equalizer", "[ui]") {
+    const ConfigFolder folder;
+    {
+        Driver ui(folder.config());
+        ui.open(anime());
+        REQUIRE(ui.wait_for_picture());
+        ui.key(SDLK_E);
+        ui.frames(20);
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Sound");
+        REQUIRE(panel != nullptr);
+        (void)ui.shot("23_sound");
+        // The second slider from the left, pulled to the top
+        const ImVec2 at(panel->Pos.x + 90.0f, panel->Pos.y + panel->Size.y * 0.55f);
+        ui.move(at.x, at.y);
+        ui.press();
+        ui.move(at.x, panel->Pos.y);
+        ui.release();
+        REQUIRE(ui.app.settings().equalizer);
+        REQUIRE(ui.app.settings().equalizer_gains_db[1] == 12.0f);
+        ui.frames(10);
+        (void)ui.shot("24_sound_changed");
+        ui.key(SDLK_ESCAPE);
+    }
+    REQUIRE(folder.settings().find("eq_62=12\n") != std::string::npos);
 }

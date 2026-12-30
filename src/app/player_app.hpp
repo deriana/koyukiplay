@@ -2,6 +2,7 @@
 
 #include "app/commands.hpp"
 #include "app/file_dialog.hpp"
+#include "app/history.hpp"
 #include "app/player_session.hpp"
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
@@ -44,7 +45,7 @@ public:
     // On failure the error message describes the step that failed.
     [[nodiscard]] core::Result<void> initialize(PlayerAppConfig config);
     // Plays the first file. Folders stand for the media files in them; a single file brings the
-    // others from its folder along as the playlist.
+    // others from its folder along as the playlist. Subtitle files are added to what plays.
     void open_files(const std::vector<std::string>& utf8_paths);
     void run_command(const Action& action);
 
@@ -56,6 +57,7 @@ public:
     [[nodiscard]] PlayerSession& session() noexcept { return session_; }
     [[nodiscard]] const Playlist& playlist() const noexcept { return playlist_; }
     [[nodiscard]] const Settings& settings() const noexcept { return settings_; }
+    [[nodiscard]] const History& history() const noexcept { return history_; }
     [[nodiscard]] const ui::PlayerUi& ui() const noexcept { return ui_; }
     [[nodiscard]] gpu::VulkanRenderer& renderer() noexcept { return renderer_; }
     [[nodiscard]] SDL_Window* window() const noexcept { return window_.get(); }
@@ -79,6 +81,10 @@ private:
     void handle_file_drop(const SDL_Event& event);
     void open_file_dialog(FileDialog::Kind kind);
     void take_dialog_result();
+    void add_files(const std::vector<std::string>& utf8_paths);
+    void load_subtitle_file(const std::string& utf8_path);
+    // Loads the subtitle files that belong to the video and shows the first one.
+    void load_subtitles_beside();
 
     // Plays an entry of the playlist. Returns false when it cannot be opened.
     bool play_item(size_t index);
@@ -88,12 +94,17 @@ private:
     // Makes the player follow the settings and saves them soon.
     void apply_settings();
     void save_settings();
+    // Notes where the current file is, for the next time it is opened.
+    void remember_position();
+    void save_history();
     void remember_window_size();
 
     [[nodiscard]] bool is_fullscreen() const noexcept;
     void toggle_fullscreen();
     void change_speed(double speed);
     void change_volume(double volume);
+    void change_audio_delay(int64_t delay_ns);
+    void change_subtitle_delay(int64_t delay_ns);
     void show_position();
     void show_track(const char* kind,
                     int32_t index,
@@ -133,6 +144,9 @@ private:
     Settings settings_{};
     std::string saved_settings_{}; // As in the file, to skip writing the same text again
     uint64_t save_settings_at_ms_{0}; // 0 while there is nothing to save
+    History history_{};
+    std::string saved_history_{};
+    uint64_t save_history_at_ms_{0};
     double speed_{1.0};               // Kept from file to file, but not between runs
     PlayerState last_state_{PlayerState::Empty};
     bool screen_saver_allowed_{false};

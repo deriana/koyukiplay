@@ -73,6 +73,36 @@ bool accent_button(const char* label) {
     return pressed;
 }
 
+bool list_row(const char* text, float width, const char* detail, RowStyle style) {
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const float height = ImGui::GetTextLineHeight() + px(10.0f);
+    const ImVec2 max(min.x + width, min.y + height);
+    const bool pressed = ImGui::InvisibleButton("##row", ImVec2(width, height));
+    if (!ImGui::IsItemVisible()) {
+        return pressed;
+    }
+    ImDrawList& list = *ImGui::GetWindowDrawList();
+    if (style.selected || ImGui::IsItemHovered()) {
+        list.AddRectFilled(min, max, faded(color::kSelected, style.selected ? 1.0f : 0.6f), px(6.0f));
+    }
+    const float text_y = min.y + px(5.0f);
+    const float detail_width = detail[0] != '\0' ? ImGui::CalcTextSize(detail).x + px(16.0f) : 0.0f;
+    const float text_end = max.x - px(8.0f) - detail_width;
+    ImGui::PushStyleColor(ImGuiCol_Text, style.color);
+    ImGui::RenderTextEllipsis(&list,
+                              ImVec2(min.x + px(style.left), text_y),
+                              ImVec2(text_end, max.y),
+                              text_end,
+                              text,
+                              nullptr,
+                              nullptr);
+    ImGui::PopStyleColor();
+    if (detail_width > 0.0f) {
+        list.AddText(ImVec2(text_end + px(16.0f), text_y), faded(color::kDim), detail);
+    }
+    return pressed;
+}
+
 void centered_text(const char* text, ImU32 color, float wrap_width) {
     const float available = ImGui::GetContentRegionAvail().x;
     const ImVec2 size = ImGui::CalcTextSize(text, nullptr, false, wrap_width);

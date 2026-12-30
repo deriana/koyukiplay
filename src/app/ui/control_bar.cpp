@@ -143,6 +143,17 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         ImGui::EndPopup();
     }
 
+    place(px(kButton));
+    if (icon_button("##playlist",
+                    Icon::Playlist,
+                    kButton,
+                    "Playlist",
+                    view.key(Command::TogglePlaylist),
+                    true,
+                    playlist_visible_ ? IconStyle::Active : IconStyle::Plain)) {
+        actions.push_back({Command::TogglePlaylist});
+    }
+
     char speed[16];
     std::snprintf(speed, sizeof(speed), "%.2fx", view.stats.speed);
     const float speed_width = ImGui::CalcTextSize("0.00x").x + px(16.0f);

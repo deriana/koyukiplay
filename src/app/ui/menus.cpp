@@ -2,6 +2,7 @@
 #include "app/ui/player_ui.hpp"
 #include "app/ui/widgets.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 
@@ -19,6 +20,27 @@ void command_item(const UiView& view,
     }
 }
 
+void draw_delay_items(const UiView& view,
+                      ActionList& actions,
+                      Command later,
+                      Command earlier,
+                      Command set,
+                      int64_t delay_ns,
+                      bool enabled) {
+    command_item(view, actions, later, enabled);
+    command_item(view, actions, earlier, enabled);
+    if (delay_ns != 0) {
+        char label[48];
+        std::snprintf(label,
+                      sizeof(label),
+                      "Back to normal (now %+d ms)###reset",
+                      static_cast<int>(delay_ns / 1'000'000));
+        if (ImGui::MenuItem(label)) {
+            actions.push_back({set, 0.0});
+        }
+    }
+}
+
 // The ID comes from `index`, because names of tracks and chapters may repeat.
 bool numbered_item(int index, const char* label, const char* shortcut, bool checked) {
     ImGui::PushID(index);
@@ -30,8 +52,9 @@ bool numbered_item(int index, const char* label, const char* shortcut, bool chec
 template <typename Track>
 void track_label(char* out, size_t size, int index, const Track& track) {
     const char* language = track.language.empty() ? "Unknown language" : track.language.c_str();
-    if (track.title.empty()) {
-        std::snprintf(out, size, "%d. %s (%s)", index + 1, language, track.codec.c_str());
+    if (track.title.empty() || track.language.empty()) {
+        const char* name = track.title.empty() ? language : track.title.c_str();
+        std::snprintf(out, size, "%d. %s (%s)", index + 1, name, track.codec.c_str());
     } else {
         std::snprintf(out,
                       size,
@@ -78,6 +101,23 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
 
     if (ImGui::BeginMenu("Media")) {
         command_item(view, actions, Command::OpenFile);
+        const auto& recent = view.history.entries();
+        if (ImGui::BeginMenu("Open recent", !recent.empty())) {
+            for (size_t i = 0; i < std::min<size_t>(recent.size(), 12); ++i) {
+                const TimeText time(recent[i].position_ns);
+                if (numbered_item(static_cast<int>(i),
+                                  recent[i].name.c_str(),
+                                  recent[i].position_ns > 0 ? time.c_str() : nullptr,
+                                  false)) {
+                    actions.push_back({Command::OpenPath, 0.0, recent[i].path});
+                }
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Clear list")) {
+                actions.push_back({Command::ClearHistory});
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         command_item(view, actions, Command::Quit);
         ImGui::EndMenu();
@@ -105,6 +145,18 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
             draw_speed_menu(view, actions);
             ImGui::EndMenu();
         }
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Repeat")) {
+            constexpr std::array<const char*, 3> kNames = {"Off", "All files", "This file"};
+            for (int i = 0; i < static_cast<int>(kNames.size()); ++i) {
+                const bool chosen = static_cast<int>(settings.repeat) == i;
+                if (ImGui::MenuItem(kNames[static_cast<size_t>(i)], nullptr, chosen)) {
+                    actions.push_back({Command::SetRepeat, static_cast<double>(i)});
+                }
+            }
+            ImGui::EndMenu();
+        }
+        command_item(view, actions, Command::ToggleShuffle, true, settings.shuffle);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Audio")) {
@@ -120,6 +172,16 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
         ImGui::Separator();
         command_item(view, actions, Command::ToggleNightMode, true, settings.night_mode);
         command_item(view, actions, Command::ToggleVoiceClarity, true, settings.voice_clarity);
+        command_item(view, actions, Command::ShowSound);
+        ImGui::Separator();
+        const bool sound = media && !view.session.media_info().audio_tracks.empty();
+        draw_delay_items(view,
+                         actions,
+                         Command::AudioDelayUp,
+                         Command::AudioDelayDown,
+                         Command::SetAudioDelay,
+                         view.stats.audio_delay_ns,
+                         sound);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Video")) {
@@ -150,6 +212,7 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
                      Command::ToggleAlwaysShowControls,
                      true,
                      settings.always_show_controls);
+        command_item(view, actions, Command::TogglePlaylist, true, playlist_visible_);
         command_item(view, actions, Command::ToggleStatistics, true, view.statistics_visible);
         ImGui::EndMenu();
     }
@@ -195,6 +258,15 @@ void PlayerUi::draw_subtitle_menu(const UiView& view, ActionList& actions) {
             actions.push_back({Command::SetSubtitleTrack, static_cast<double>(i)});
         }
     }
+    ImGui::Separator();
+    command_item(view, actions, Command::OpenSubtitle, media);
+    draw_delay_items(view,
+                     actions,
+                     Command::SubtitleDelayUp,
+                     Command::SubtitleDelayDown,
+                     Command::SetSubtitleDelay,
+                     view.stats.subtitle_delay_ns,
+                     media && view.stats.active_subtitle_track >= 0);
 }
 
 void PlayerUi::draw_chapter_menu(const UiView& view, ActionList& actions) {

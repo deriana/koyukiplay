@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/commands.hpp"
+#include "app/history.hpp"
 #include "app/player_session.hpp"
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
@@ -19,6 +20,7 @@ struct UiView {
     const PlayerSession& session;
     const PlaybackStats& stats;
     const Playlist& playlist;
+    const History& history;
     Settings& settings; // After changing it, send Command::ApplySettings.
     bool fullscreen{false};
     bool statistics_visible{false};
@@ -34,6 +36,7 @@ struct UiView {
 
 enum class Panel : uint8_t {
     None,
+    Sound,
     Keys,
     About,
 };
@@ -60,6 +63,9 @@ public:
     bool close_top();
     void open_panel(Panel panel) noexcept { panel_ = panel_ == panel ? Panel::None : panel; }
 
+    void toggle_playlist() noexcept { playlist_visible_ = !playlist_visible_; }
+    [[nodiscard]] bool playlist_visible() const noexcept { return playlist_visible_; }
+
     // Shows a short message for a moment.
     void show_message(std::string_view text);
 
@@ -70,6 +76,7 @@ private:
     void update_visibility(const UiView& view);
     void handle_video_mouse(const UiView& view, ActionList& actions);
     void draw_start_screen(const UiView& view, ActionList& actions);
+    void draw_recent_files(const UiView& view, ActionList& actions, size_t count);
     void draw_message();
 
     void draw_control_bar(const UiView& view, ActionList& actions);
@@ -84,6 +91,7 @@ private:
     void draw_audio_track_menu(const UiView& view, ActionList& actions);
     void draw_chapter_menu(const UiView& view, ActionList& actions);
 
+    void draw_playlist(const UiView& view, ActionList& actions);
     void draw_panel(const UiView& view, ActionList& actions);
 
     Theme theme_{};
@@ -93,6 +101,8 @@ private:
     double last_activity_{0.0}; // ImGui time of the last mouse movement
     bool close_popups_{false};
     bool scrubbing_{false};
+    bool playlist_visible_{false};
+    size_t playlist_scrolled_to_{SIZE_MAX}; // The entry that has been brought into view
 
     std::array<char, 256> message_{};
     double message_until_{0.0};

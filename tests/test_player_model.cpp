@@ -1,4 +1,6 @@
 // Settings, keys, file order and playlist: everything the player decides without a window.
+#include "app/file_types.hpp"
+#include "app/history.hpp"
 #include "app/key_map.hpp"
 #include "app/media_files.hpp"
 #include "app/playlist.hpp"
@@ -14,6 +16,13 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace koyuki::app;
 
@@ -223,3 +232,98 @@ TEST_CASE("Shuffle plays every file once", "[player][playlist]") {
     list.set_current(3);
     REQUIRE(list.next(RepeatMode::Off) == 4U);
 }
+
+TEST_CASE("Subtitles are found next to their video", "[player][files]") {
+    const TemporaryFolder folder("koyuki_subtitles_beside");
+    const std::string video = folder.add("雪 01.mkv");
+    (void)folder.add("雪 01.srt");
+    (void)folder.add("雪 01.en.ass");
+    (void)folder.add("雪 011.srt");
+    (void)folder.add("雪 02.srt");
+    (void)folder.add("雪 01.txt");
+    const auto found = subtitles_beside(video);
+    REQUIRE(found.size() == 2);
+    REQUIRE(std::all_of(found.begin(), found.end(), [](const std::string& path) {
+        return utf8_filename(path).starts_with("雪 01.");
+    }));
+    REQUIRE(subtitles_beside(path_to_utf8(folder.path / "gone" / "x.mkv")).empty());
+}
+
+TEST_CASE("Files continue where they were left, but not at their ends", "[player][history]") {
+    constexpr int64_t kSec = 1'000'000'000LL;
+    constexpr int64_t kEpisode = 24 * 60 * kSec;
+    REQUIRE(resume_position_ns(29 * kSec, kEpisode) == 0);
+    REQUIRE(resume_position_ns(600 * kSec, kEpisode) == 600 * kSec);
+    REQUIRE(resume_position_ns(kEpisode - 60 * kSec, kEpisode) == 0);
+    REQUIRE(resume_position_ns(600 * kSec, 0) == 0);
+
+    History history;
+    history.remember("C:\\雪\\a.mkv", 100 * kSec, kEpisode);
+    history.remember("b.mkv", 200 * kSec, kEpisode);
+    history.remember("C:\\雪\\a.mkv", 300 * kSec, kEpisode);
+    history.remember("two\nlines.mkv", 300 * kSec, kEpisode);
+    REQUIRE(history.entries().size() == 2);
+    REQUIRE(history.entries()[0].name == "a.mkv");
+
+    const History read = History::from_text(history.to_text());
+    REQUIRE(read.entries().size() == 2);
+    REQUIRE(read.position_ns("C:\\雪\\a.mkv") == 300 * kSec);
+    REQUIRE(read.position_ns("b.mkv") == 200 * kSec);
+    REQUIRE(read.position_ns("unknown") == 0);
+
+    const History damaged =
+        History::from_text("no tab\n\t\n-5\tx\n12x\ty\n99999999999999999999\tz\n5\t\n7\tok.mkv\r\n");
+    REQUIRE(damaged.entries().size() == 1);
+    REQUIRE(damaged.position_ns("ok.mkv") == 7'000'000);
+
+    for (int i = 0; i < 300; ++i) {
+        history.remember(std::to_string(i), 0, kEpisode);
+    }
+    REQUIRE(history.entries().size() == History::kMaxEntries);
+    REQUIRE(history.entries()[0].path == "299");
+}
+
+#if defined(_WIN32)
+TEST_CASE("Open with is registered and removed without a trace", "[player][registry]") {
+    // Not the place Windows looks at, so nothing changes for the user.
+    const std::wstring root = L"Software\\KoyukiPlayTest";
+    const auto value = [&root](const wchar_t* key, const wchar_t* name) {
+        std::wstring text(1024, L'\0');
+        auto size = static_cast<DWORD>(text.size() * sizeof(wchar_t));
+        const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER,
+                                            (root + key).c_str(),
+                                            name,
+                                            RRF_RT_REG_SZ,
+                                            nullptr,
+                                            text.data(),
+                                            &size);
+        text.resize(status == ERROR_SUCCESS ? size / sizeof(wchar_t) - 1 : 0);
+        return std::pair(status == ERROR_SUCCESS, text);
+    };
+    (void)RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+    // Another program that is already listed for the same type
+    const wchar_t* shared = L"\\Classes\\.mkv\\OpenWithProgids";
+    (void)RegSetKeyValueW(
+        HKEY_CURRENT_USER, (root + shared).c_str(), L"Other.Player", REG_SZ, L"", sizeof(wchar_t));
+
+    const std::filesystem::path executable = current_executable();
+    REQUIRE(std::filesystem::exists(executable));
+    REQUIRE(register_file_types(executable, root).is_ok());
+    const std::wstring command = L"\"" + executable.wstring() + L"\" \"%1\"";
+    REQUIRE(value(L"\\Classes\\KoyukiPlay.Media\\shell\\open\\command", nullptr).second == command);
+    REQUIRE(value(shared, L"KoyukiPlay.Media").first);
+    REQUIRE(value(L"\\Classes\\.flac\\OpenWithProgids", L"KoyukiPlay.Media").first);
+    REQUIRE(value(L"\\RegisteredApplications", L"KoyukiPlay").second ==
+            root + L"\\KoyukiPlay\\Capabilities");
+
+    REQUIRE(unregister_file_types(root).is_ok());
+    REQUIRE_FALSE(value(L"\\Classes\\KoyukiPlay.Media\\shell\\open\\command", nullptr).first);
+    REQUIRE_FALSE(value(shared, L"KoyukiPlay.Media").first);
+    REQUIRE(value(shared, L"Other.Player").first);
+    REQUIRE_FALSE(value(L"\\RegisteredApplications", L"KoyukiPlay").first);
+    REQUIRE_FALSE(value(L"\\KoyukiPlay\\Capabilities", L"ApplicationName").first);
+
+    (void)RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+    (void)RegDeleteKeyW(HKEY_CURRENT_USER, root.c_str());
+}
+#endif

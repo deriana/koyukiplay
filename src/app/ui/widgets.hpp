@@ -26,6 +26,15 @@ bool accent_button(const char* label);
 // Shows `label` and, dimmed, `key` for the last item.
 void item_tooltip(const char* label, const char* key = "");
 
+struct RowStyle {
+    ImU32 color{color::kText};
+    float left{8.0f}; // Space before the text, in design pixels
+    bool selected{false};
+};
+
+// A clickable line of a list. Text that is too long ends in dots; `detail` sits at the right end.
+bool list_row(const char* text, float width, const char* detail = "", RowStyle style = {});
+
 void centered_text(const char* text, ImU32 color, float wrap_width = 0.0f);
 
 // Like ImGui::Checkbox, drawn as a switch. Returns true when it has been changed.

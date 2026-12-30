@@ -1,6 +1,7 @@
 // The part of PlayerApp that carries out what the user asks for.
 #include "app/player_app.hpp"
 
+#include "app/file_types.hpp"
 #include "app/media_files.hpp"
 #include "app/text_file.hpp"
 #include "app/time_text.hpp"
@@ -20,12 +21,27 @@ namespace {
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
 constexpr double kSpeedStep = 0.25;
 constexpr double kVolumeStep = 0.05;
+constexpr int64_t kDelayStepNs = 50'000'000LL;
 constexpr const char* kSettingsFile = "settings.txt";
+constexpr const char* kHistoryFile = "history.txt";
 constexpr uint64_t kSaveDelayMs = 2000;
 constexpr size_t kMaxSettingsBytes = 256 * 1024;
+constexpr size_t kMaxHistoryBytes = 4 * 1024 * 1024;
 
 [[nodiscard]] const char* on_off(bool value) noexcept {
     return value ? "on" : "off";
+}
+
+[[nodiscard]] const char* repeat_name(RepeatMode mode) noexcept {
+    switch (mode) {
+        case RepeatMode::Off:
+            return "Repeat: off";
+        case RepeatMode::All:
+            return "Repeat: all files";
+        case RepeatMode::One:
+            return "Repeat: this file";
+    }
+    return "";
 }
 
 [[nodiscard]] const char* upscaler_name(gpu::ShaderMode mode) noexcept {
@@ -55,7 +71,25 @@ struct MessageText {
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
-void PlayerApp::open_files(const std::vector<std::string>& utf8_paths) {
+void PlayerApp::open_files(const std::vector<std::string>& all_paths) {
+    std::vector<std::string> utf8_paths = all_paths;
+    const auto subtitles =
+        std::stable_partition(utf8_paths.begin(), utf8_paths.end(), [](const std::string& path) {
+            return !is_subtitle_file(path);
+        });
+    if (subtitles != utf8_paths.end()) {
+        const std::vector<std::string> subtitle_paths(subtitles, utf8_paths.end());
+        utf8_paths.erase(subtitles, utf8_paths.end());
+        open_files(utf8_paths);
+        if (!session_.has_media()) {
+            ui_.show_message("Open a video before its subtitles");
+            return;
+        }
+        for (const std::string& path : subtitle_paths) {
+            load_subtitle_file(path);
+        }
+        return;
+    }
     if (utf8_paths.empty()) {
         return;
     }
@@ -80,11 +114,26 @@ bool PlayerApp::play_item(size_t index) {
     if (index >= playlist_.items().size()) {
         return false;
     }
+    remember_position();
     playlist_.set_current(index);
-    const bool opened = session_.open(playlist_.items()[index].path);
+    const std::string path = playlist_.items()[index].path;
+    const bool opened = session_.open(path);
     playlist_.set_failed(index, !opened);
     if (opened) {
         session_.engine().set_speed(speed_);
+        const demux::MediaInfo& media = session_.media_info();
+        const int64_t position =
+            settings_.resume_playback && settings_.remember_files ? history_.position_ns(path) : 0;
+        if (position > 0 && position < media.duration_ns) {
+            session_.seek_ns(media.start_ns + position);
+            ui_.show_message(MessageText("Continuing at %s", TimeText(position).c_str()));
+        }
+        if (settings_.remember_files) {
+            history_.remember(path, position, media.duration_ns);
+        }
+        if (settings_.load_subtitles) {
+            load_subtitles_beside();
+        }
         update_display_rate();
         if (!window_fitted_) {
             window_fitted_ = true;
@@ -98,6 +147,9 @@ bool PlayerApp::play_item(size_t index) {
 }
 
 void PlayerApp::advance_after_end() {
+    if (!settings_.play_next_file && settings_.repeat == RepeatMode::Off) {
+        return;
+    }
     // Files that cannot be played are skipped, but only once around the list.
     for (size_t tries = 0; tries < playlist_.items().size(); ++tries) {
         const auto following = playlist_.after_end(settings_.repeat);
@@ -125,8 +177,56 @@ void PlayerApp::open_file_dialog(FileDialog::Kind kind) {
 
 void PlayerApp::take_dialog_result() {
     const FileDialog::Result picked = file_dialog_.take_result();
-    if (!picked.utf8_paths.empty()) {
-        open_files(picked.utf8_paths);
+    if (picked.utf8_paths.empty()) {
+        return;
+    }
+    switch (picked.kind) {
+        case FileDialog::Kind::Media:
+            open_files(picked.utf8_paths);
+            break;
+        case FileDialog::Kind::MoreMedia:
+            add_files(picked.utf8_paths);
+            break;
+        case FileDialog::Kind::Subtitle:
+            for (const std::string& path : picked.utf8_paths) {
+                load_subtitle_file(path);
+            }
+            break;
+    }
+}
+
+void PlayerApp::add_files(const std::vector<std::string>& utf8_paths) {
+    const std::vector<std::string> files = expand_folders(utf8_paths);
+    const size_t first = playlist_.items().size();
+    playlist_.append(files);
+    if (!session_.has_media() && !files.empty()) {
+        (void)play_item(first);
+    }
+}
+
+void PlayerApp::load_subtitle_file(const std::string& utf8_path) {
+    if (!session_.has_media()) {
+        return;
+    }
+    const auto track = session_.engine().add_subtitle_file(utf8_path);
+    if (track.is_err()) {
+        const std::string reason(track.error().message);
+        ui_.show_message(MessageText("No subtitles loaded: %s", reason.c_str()));
+        return;
+    }
+    run_command({Command::SetSubtitleTrack, static_cast<double>(track.value())});
+}
+
+void PlayerApp::load_subtitles_beside() {
+    PlaybackEngine& engine = session_.engine();
+    std::optional<int32_t> first;
+    for (const std::string& path : subtitles_beside(session_.path())) {
+        if (const auto track = engine.add_subtitle_file(path); track.is_ok() && !first) {
+            first = track.value();
+        }
+    }
+    if (first) {
+        (void)engine.set_subtitle_track(*first);
     }
 }
 
@@ -152,6 +252,39 @@ void PlayerApp::load_settings() {
         saved_settings_ = *text;
         settings_ = settings_from_text(*text);
     }
+    if (const auto text = read_text_file(config_.config_dir / kHistoryFile, kMaxHistoryBytes)) {
+        saved_history_ = *text;
+        history_ = History::from_text(*text);
+    }
+}
+
+void PlayerApp::remember_position() {
+    if (!settings_.remember_files || !session_.has_media()) {
+        return;
+    }
+    const demux::MediaInfo& media = session_.media_info();
+    // Nobody wants to hear the second half of a song first.
+    constexpr int64_t kLongAudioNs = 20 * 60 * kNsPerSec;
+    const bool from_start = session_.state() == PlayerState::Ended ||
+                            (media.width <= 0 && media.duration_ns < kLongAudioNs);
+    const int64_t position =
+        from_start ? 0 : session_.engine().stats().position_ns - media.start_ns;
+    history_.remember(session_.path(), position, media.duration_ns);
+}
+
+void PlayerApp::save_history() {
+    if (config_.config_dir.empty()) {
+        return;
+    }
+    std::string text = history_.to_text();
+    if (text == saved_history_) {
+        return;
+    }
+    if (write_text_file(config_.config_dir / kHistoryFile, text)) {
+        saved_history_ = std::move(text);
+    } else {
+        core::Logger::warn("app", "the list of recent files could not be saved");
+    }
 }
 
 void PlayerApp::save_settings() {
@@ -176,6 +309,10 @@ void PlayerApp::apply_settings() {
     engine.set_muted(settings_.muted);
     engine.set_night_mode(settings_.night_mode);
     engine.set_voice_clarity(settings_.voice_clarity);
+    engine.set_eq_enabled(settings_.equalizer);
+    for (size_t i = 0; i < settings_.equalizer_gains_db.size(); ++i) {
+        engine.set_eq_band_gain_db(i, settings_.equalizer_gains_db[i]);
+    }
     engine.set_temporal_interpolation(settings_.smooth_motion);
     renderer_.set_shader_mode(settings_.upscaler);
     playlist_.set_shuffle(settings_.shuffle);
@@ -256,10 +393,15 @@ void PlayerApp::run_command(const Action& action) {
             open_file_dialog(FileDialog::Kind::Media);
             break;
         case Command::PlayPause:
+            if (!session_.has_media() && playlist_.current()) {
+                (void)play_item(*playlist_.current());
+                break;
+            }
             session_.toggle_pause();
             last_state_ = session_.state();
             break;
         case Command::Stop:
+            remember_position();
             session_.stop();
             update_title();
             break;
@@ -376,6 +518,34 @@ void PlayerApp::run_command(const Action& action) {
             apply_settings();
             ui_.show_message(MessageText("Clearer voices %s", on_off(settings_.voice_clarity)));
             break;
+        case Command::ToggleEqualizer:
+            settings_.equalizer = !settings_.equalizer;
+            apply_settings();
+            ui_.show_message(MessageText("Equalizer %s", on_off(settings_.equalizer)));
+            break;
+        case Command::AudioDelayUp:
+            change_audio_delay(engine.stats().audio_delay_ns + kDelayStepNs);
+            break;
+        case Command::AudioDelayDown:
+            change_audio_delay(engine.stats().audio_delay_ns - kDelayStepNs);
+            break;
+        case Command::SetAudioDelay:
+            change_audio_delay(static_cast<int64_t>(number));
+            break;
+        case Command::SubtitleDelayUp:
+            change_subtitle_delay(engine.stats().subtitle_delay_ns + kDelayStepNs);
+            break;
+        case Command::SubtitleDelayDown:
+            change_subtitle_delay(engine.stats().subtitle_delay_ns - kDelayStepNs);
+            break;
+        case Command::SetSubtitleDelay:
+            change_subtitle_delay(static_cast<int64_t>(number));
+            break;
+        case Command::OpenSubtitle:
+            if (session_.has_media()) {
+                open_file_dialog(FileDialog::Kind::Subtitle);
+            }
+            break;
         case Command::ToggleInterpolation:
             settings_.smooth_motion = !settings_.smooth_motion;
             apply_settings();
@@ -399,6 +569,50 @@ void PlayerApp::run_command(const Action& action) {
                 fit_window_to_video();
             }
             break;
+        case Command::TogglePlaylist:
+            ui_.toggle_playlist();
+            break;
+        case Command::ToggleRepeat:
+            run_command({Command::SetRepeat,
+                         static_cast<double>((static_cast<int>(settings_.repeat) + 1) % 3)});
+            break;
+        case Command::SetRepeat:
+            settings_.repeat = static_cast<RepeatMode>(static_cast<int>(number));
+            apply_settings();
+            ui_.show_message(repeat_name(settings_.repeat));
+            break;
+        case Command::ToggleShuffle:
+            settings_.shuffle = !settings_.shuffle;
+            apply_settings();
+            ui_.show_message(MessageText("Shuffle %s", on_off(settings_.shuffle)));
+            break;
+        case Command::AddFiles:
+            open_file_dialog(FileDialog::Kind::MoreMedia);
+            break;
+        case Command::PlayItem:
+            (void)play_item(static_cast<size_t>(number));
+            break;
+        case Command::RemoveItem:
+            playlist_.remove(static_cast<size_t>(number));
+            break;
+        case Command::OpenPath:
+            open_files({action.text});
+            break;
+        case Command::ClearHistory:
+            history_.clear();
+            save_history();
+            ui_.show_message("Recent files cleared");
+            break;
+        case Command::RegisterFileTypes: {
+            const bool ok = register_file_types(current_executable()).is_ok();
+            ui_.show_message(ok ? "KoyukiPlay is now listed under \"Open with\""
+                                : "Windows did not accept the change");
+            break;
+        }
+        case Command::UnregisterFileTypes:
+            (void)unregister_file_types();
+            ui_.show_message("KoyukiPlay is no longer listed under \"Open with\"");
+            break;
         case Command::ToggleStatistics:
             hud_.toggle();
             break;
@@ -409,6 +623,9 @@ void PlayerApp::run_command(const Action& action) {
         case Command::ToggleRemainingTime:
             settings_.show_remaining_time = !settings_.show_remaining_time;
             apply_settings();
+            break;
+        case Command::ShowSound:
+            ui_.open_panel(ui::Panel::Sound);
             break;
         case Command::ShowKeys:
             ui_.open_panel(ui::Panel::Keys);
@@ -448,6 +665,26 @@ void PlayerApp::change_volume(double volume) {
     settings_.muted = false;
     apply_settings();
     ui_.show_message(MessageText("Volume %d%%", static_cast<int>(volume * 100.0 + 0.5)));
+}
+
+void PlayerApp::change_audio_delay(int64_t delay_ns) {
+    if (!session_.has_media()) {
+        return;
+    }
+    session_.engine().set_audio_delay_ns(delay_ns);
+    session_.resume_from_end();
+    ui_.show_message(MessageText(
+        "Sound %+d ms", static_cast<int>(session_.engine().stats().audio_delay_ns / 1'000'000)));
+}
+
+void PlayerApp::change_subtitle_delay(int64_t delay_ns) {
+    if (!session_.has_media()) {
+        return;
+    }
+    session_.engine().set_subtitle_delay_ns(delay_ns);
+    ui_.show_message(
+        MessageText("Subtitles %+d ms",
+                    static_cast<int>(session_.engine().stats().subtitle_delay_ns / 1'000'000)));
 }
 
 void PlayerApp::show_position() {

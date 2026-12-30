@@ -38,6 +38,8 @@ PlayerApp::PlayerApp(std::unique_ptr<audio::IAudioSink> audio_sink)
 
 PlayerApp::~PlayerApp() noexcept {
     if (window_) {
+        remember_position();
+        save_history();
         save_settings();
     }
     session_.stop();
@@ -232,6 +234,7 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
                           .session = session_,
                           .stats = stats,
                           .playlist = playlist_,
+                          .history = history_,
                           .settings = settings_,
                           .fullscreen = is_fullscreen(),
                           .statistics_visible = hud_.is_visible()};
@@ -344,6 +347,13 @@ bool PlayerApp::run_frame() {
     }
     if (save_settings_at_ms_ != 0 && now_ms >= save_settings_at_ms_) {
         save_settings();
+    }
+    if (now_ms >= save_history_at_ms_ && last_state_ == PlayerState::Playing) {
+        // So that a crash or power cut costs little of the position.
+        constexpr uint64_t kSaveEveryMs = 30'000;
+        save_history_at_ms_ = now_ms + kSaveEveryMs;
+        remember_position();
+        save_history();
     }
     return running_;
 }

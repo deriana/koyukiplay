@@ -4,8 +4,8 @@ This document summarizes the low-level concurrency invariants, memory layouts, s
 
 ## 1. Five Isolated Thread Domains
 
-1. **Main / Render Thread (`src/app/main.cpp`, `src/gpu/vulkan_renderer.cpp`):**
-   - Owns SDL3 event loop, `VulkanRenderer`, `AssRenderer` (`libass`), `FramePacer`, and Dear ImGui Telemetry HUD.
+1. **Main / Render Thread (`src/app/player_app.cpp`, `src/gpu/vulkan_renderer.cpp`):**
+   - Owns SDL3 event loop, `VulkanRenderer`, `AssRenderer` (`libass`), `FramePacer`, and the Dear ImGui interface.
    - Polls decoded video frames from the lock-free SPSC video slot queue (`ready_video_slots_`) and evaluates `AvSynchronizer` against `MediaClock::now_ns()`.
    - Zero mutexes on the render path.
 2. **Demuxer Thread (`src/demux/media_source.cpp`):**
@@ -53,10 +53,21 @@ All image transitions use core Vulkan 1.3 `vkCmdPipelineBarrier2` and dynamic re
    - Swapchain image `UNDEFINED` -> `COLOR_ATTACHMENT_OPTIMAL`.
    - Fullscreen triangle (`present.vert` / `present.frag`) with letterbox and optional temporal frame interpolation (`mix(prev, curr, blend_alpha)`).
    - GPU premultiplied-alpha subtitle overlay (`subtitle_blend.frag`), rendered at the size of the letterboxed picture and aligned with it.
-   - Dear ImGui Telemetry HUD draw data (`ImGui_ImplVulkan_RenderDrawData`).
+   - Dear ImGui draw data (`ImGui_ImplVulkan_RenderDrawData`).
    - Swapchain image `COLOR_ATTACHMENT_OPTIMAL` -> `PRESENT_SRC_KHR`.
 
-## 4. Public C-ABI (`include/koyukiplay/c_api.h`)
+## 4. Player Application (`src/app/`)
+
+- `PlayerApp` owns the window and runs one loop: events, session, picture, UI, present. Keys, buttons, and menus all become a `Command` (`commands.hpp`) that `PlayerApp::run_command` carries out. The UI reads a `UiView` and answers with an `ActionList`; the actions run after the frame has been handed over, because opening another file takes back every picture the frame used.
+- `PlayerSession` is the state machine (empty, playing, paused, ended, failed) and the only owner of `PlaybackEngine`. Before a file is closed, the renderer waits for the GPU and forgets its pictures.
+- `VideoView` tells the renderer which edges of the window are taken by bars and panels, and the aspect ratio and zoom to use.
+- **Subtitle files** are read completely by `demux::read_subtitle_file` and appear as extra tracks after those of the media file. While one is shown, subtitle packets from the demuxer are ignored.
+- **Audio delay** is added to the timestamps in the audio decoder thread, per `AudioTimeline`, so the clock keeps describing what is heard. A change seeks to the current position; the demuxer then starts further back by the delay. The packet queues are large enough to hold two seconds of lead.
+- **Single steps** present the next queued picture while the clock stands still. `play()` first seeks the sound to the picture that was reached.
+- **Pictures above the seek bar** come from `Thumbnailer`: a thread with its own FFmpeg context that decodes key frames only, keeps the last 64, and serves the newest request. The main thread takes its mutex only while a picture is expected.
+- Settings and history are plain text files, replaced atomically. Damaged or unknown lines are skipped.
+
+## 5. Public C-ABI (`include/koyukiplay/c_api.h`)
 
 - `koyukiplay.dll` / `libkoyukiplay.so` exports strictly `koyuki_*` C99 symbols (`-fvisibility=hidden` on Linux, explicit `__declspec(dllexport)` on Windows).
 - Every C-ABI entry point validates null pointers and traps C++ exceptions so exceptions never unwind across FFI boundaries (e.g. Rust `nahiwatch`).

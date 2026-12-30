@@ -15,7 +15,13 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 - **Phase 4 — Custom SIMD Audio DSP, Native Audio HAL & GPU Anime Upscaler:** Complete (dependency-free Scalar + AVX2/FMA DSP chain: Night Mode DRC `N`, Voice Clarity, 10-band Parametric EQ, True-Peak Limiter; native Windows event-driven WASAPI HAL; `shaders/anime_upscale.comp` CAS + Anime4K-style upscaler `V`; `bench_dsp_simd` **5.3x–8.1x** AVX2 speedup).
 - **Phase 5 — Stable C-ABI & Release Packaging:** Complete (`include/koyukiplay/c_api.h`, `koyukiplay.dll` / `libkoyukiplay.so`, `test_c_api`, Rust FFI example in `examples/nahiwatch_rust_ffi/`, `docs/ARCHITECTURE.md`, and CMake `install()` / `CPack` packaging).
 
+- **Phase 6 — Player UI:** Complete (menus, control bar, playlist, recent files with resume, subtitle files, sound and subtitle delay, equalizer, screenshots, single steps, A-B repeat, aspect ratio and zoom, pictures above the seek bar, settings with free choice of keys; see [docs/UI_PLAN.md](docs/UI_PLAN.md)).
+
+![The player](docs/ui/player.png)
+
 ## Running the Standalone Player
+
+Start `koyukiplay.exe` and drop a video, a folder, or a subtitle file into the window, or pass paths on the command line:
 
 ```powershell
 .\build\windows-msvc-release\koyukiplay.exe path\to\anime.mkv
@@ -23,7 +29,26 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 .\build\windows-msvc-release\koyukiplay.exe --sw path\to\anime.mkv
 ```
 
-Controls: `Space` (play/pause), `Left`/`Right` (seek ±5s, `Shift` ±1s), `PgUp`/`PgDn` (next/prev MKV chapter), `V` (shader: Off / CAS / Anime Upscale), `A` (audio track), `S` (subtitle track), `N` (Night Mode DRC), `T` (temporal interpolation), `F` (fullscreen), `I` (Telemetry HUD), `[`/`]` (speed 0.5x–2.0x), `Q`/`Esc` (quit).
+| Input | Action |
+| --- | --- |
+| Click, `Space` | Play / pause |
+| Double click, `F` | Fullscreen |
+| Right click | Menu |
+| Wheel, `Up` / `Down`, `M` | Volume, mute |
+| `Left` / `Right` | Seek ±5 s (`Shift` ±1 s, `Ctrl` previous / next file) |
+| `PgUp` / `PgDn` | Next / previous chapter |
+| `,` / `.` | Previous / next picture |
+| `B` | Mark the start, then the end, of a section to repeat |
+| `Ctrl+O`, `Ctrl+Shift+O`, `L` | Open file, load subtitles, playlist |
+| `A`, `S`, `V` | Next audio track, subtitle, upscaler |
+| `J` / `K`, `G` / `H` | Move sound, move subtitles |
+| `E`, `N`, `C` | Sound panel, night mode, clearer voices |
+| `[` / `]`, `\` | Slower / faster, normal speed |
+| `R`, `Ctrl` with `+` `-` `0` | Aspect ratio, zoom |
+| `Shift+S`, `T`, `I` | Screenshot, smooth motion, statistics |
+| `Ctrl+P`, `F1`, `Q` | Settings, all keys, quit |
+
+Every key can be changed under Settings > Keys. To list KoyukiPlay under "Open with" in Explorer, use the button in Settings > General. On Linux, `cmake --install` adds a `.desktop` file.
 
 ## Building & Testing
 

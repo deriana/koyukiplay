@@ -36,16 +36,26 @@ Pengguna yang rutin mengunduh dan menonton **anime serta film lokal** (MKV, HEVC
 ## 2. Identitas UX & Kontrol (`koyukiplay` Standalone)
 
 Mengikuti karakter **`koyukishell`** (monokrom bersih, cepat, ramah tiling WM seperti Hyprland maupun Windows desktop):
-- **Borderless / Frameless Minimal Canvas:** Jendela video bersih tanpa toolbar permanen; kontrol OSD muncul lembut saat hover/keypress dan hilang otomatis.
-- **Keyboard-First Controls (ala `mpv`):**
-  - `Space`: Play / Pause
-  - `←` / `→`: Seek ±5 detik (`Shift` untuk ±1 detik, `Ctrl` untuk frame-step)
+- **Kanvas bersih:** Bar bawah dan menu atas muncul saat mouse bergerak dan hilang setelah 2,5 detik. **View > Always show controls** membuatnya selalu terlihat, dan video lalu berada di antara keduanya. Bilah judul tetap milik sistem operasi.
+- **Menu atas dan klik kanan** berisi hal yang sama: Media, Playback, Audio, Video, Subtitle, Tools, View, Help.
+- **Mouse:** klik video untuk play / pause, klik dua kali untuk fullscreen, scroll untuk volume (`Ctrl`+scroll untuk zoom), seret file atau folder ke jendela untuk membuka.
+- **Keyboard:** semua tombol bisa diganti di Settings > Keys; `F1` menampilkan daftarnya. Bawaan:
+  - `Space`: Play / Pause; `Home`: dari awal
+  - `←` / `→`: Seek ±5 detik (`Shift` untuk ±1 detik, `Ctrl` untuk file sebelumnya / berikutnya)
+  - `,` / `.`: mundur / maju satu gambar; `B`: tandai awal dan akhir bagian yang diulang (A-B)
+  - `↑` / `↓`: Volume ±5% (0-125%); `M`: Mute
+  - `Ctrl+O`: Buka file; `Ctrl+Shift+O`: Muat subtitle; `L`: Playlist; `Ctrl+P`: Settings
+  - `E`: Panel suara dan equalizer; `C`: Suara dialog lebih jelas
+  - `J` / `K`: Geser suara; `G` / `H`: Geser subtitle (langkah 50 ms, batas ±2 detik)
+  - `R`: Rasio gambar; `Ctrl` dengan `+` `-` `0`: Zoom; `Shift+S`: Screenshot
   - `PgUp` / `PgDn`: Lompat chapter MKV berikutnya / sebelumnya (skip OP/ED)
   - `V` / `A` / `S`: Cycle Video Shader (Off / CAS / Anime Upscale), Audio Track, Subtitle Track
   - `N`: Toggle **Night Mode (DRC)** audio
   - `F`: Fullscreen toggle
   - `I`: Toggle **Technical Telemetry HUD** (Dear ImGui overlay)
-  - `[` / `]`: Turunkan / naikkan kecepatan putar (`0.5x` – `2.0x`)
+  - `[` / `]`: Turunkan / naikkan kecepatan putar (`0.5x` – `2.0x`), `\`: kecepatan normal
+  - `Esc`: Tutup menu atau panel, lalu keluar dari fullscreen. Keluar aplikasi hanya lewat `Q` atau tombol tutup
+- **Yang diingat:** pengaturan, ukuran jendela, daftar file terakhir, dan posisi tiap file, semuanya hanya di komputer ini (`%APPDATA%\KoyukiPlay` atau `~/.local/share/KoyukiPlay`). Daftar dan posisi bisa dimatikan dan dihapus di Settings.
 
 ---
 
@@ -87,6 +97,7 @@ flowchart LR
 3. **Video Decoder Thread:** Decode frame video (HW/SW) dari `AVPacket`, meminjam slot dari `FramePool`, dan mendorong ke *lock-free video queue*.
 4. **Audio Decoder Thread:** Decode audio, normalisasi ke `float32` stereo/multichannel (downmix 5.1/7.1 → 2.0), dan menulis sampel ke `SpscRingBuffer`.
 5. **OS Real-Time Audio Callback Thread:** Dipanggil langsung oleh OS audio daemon (WASAPI / PipeWire). Hanya membaca `SpscRingBuffer`, menjalankan `dsp::DspChain`, memperbarui `MasterAudioClock` atomik, dan mengisi buffer hardware.
+6. **Thumbnail Thread (hanya aplikasi):** Decoder kecil sendiri untuk gambar di atas seek bar; baru membuka file saat pertama kali diminta dan tidak pernah ditunggu oleh pemutaran.
 
 ### 3.3 Sinkronisasi Audio-Video (A/V Sync)
 - **Master Clock = Audio Hardware Clock** (nanodetik `int64_t` dihitung dari jumlah sampel yang telah dikirim ke DAC dikurangi estimasi *hardware buffer latency*).
@@ -260,7 +271,9 @@ koyukiplay/
 │   ├── dsp/                       # DspChain, NightModeDRC, VoiceClarity, Eq, Limiter, simd/
 │   ├── subtitles/                 # libass RAII wrapper & GPU dirty-rect atlas builder
 │   ├── c_api/                     # Implementasi koyuki_* C-ABI
-│   └── app/                       # Standalone player (SDL3 + Dear ImGui HUD & OSD)
+│   └── app/                       # Standalone player (SDL3): perintah, playlist, riwayat, pengaturan
+│       └── ui/                    # Bar, menu, dan panel (Dear ImGui), tema, ikon, font sistem
+├── packaging/linux/               # Berkas .desktop
 ├── tests/
 │   ├── test_spsc_ring_buffer.cpp  # Stress test concurrent (TSan)
 │   ├── test_media_clock.cpp       # Drift, pause/resume, speed scaling
@@ -320,6 +333,14 @@ AI Agent wajib menyelesaikan setiap fase berurutan dan memastikan semua kriteria
 - **DoD:**
   - `test_c_api` lolos full lifecycle (create → open → play → seek → stats → destroy) dengan 0 leak di ASan.
   - Binary & library terpaket rapi untuk Windows x64 dan Linux x64.
+
+### Fase 6 — UI Pemutar
+- **Deliverables:** Aplikasi yang bisa dipakai harian tanpa terminal: bar bawah, menu, buka dan seret file, playlist, lanjut menonton, subtitle dari file luar, geser waktu suara dan subtitle, equalizer, screenshot, per gambar, ulang A-B, rasio dan zoom, gambar kecil di seek bar, dan jendela pengaturan. Rinciannya di [UI_PLAN.md](UI_PLAN.md).
+- **DoD:**
+  - 20 file berturut-turut dibuka dalam satu sesi tanpa crash atau laporan ASan.
+  - Nama file Jepang terbaca; seek bar bisa digeser tanpa macet.
+  - UI menambah kurang dari 0,5 ms CPU per frame.
+  - Tes yang menjalankan jendela sungguhan (`test_ui`) dan semua tes fase sebelumnya lolos.
 
 ---
 

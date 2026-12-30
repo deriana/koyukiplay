@@ -6,7 +6,11 @@ Tujuan: KoyukiPlay bisa dipakai harian tanpa terminal, dengan fitur yang biasa d
 | --- | --- |
 | ![Pemutar](ui/player.png) | ![Layar awal](ui/home.png) |
 
-Gambar di atas adalah rancangan, bukan tangkapan layar aplikasi.
+| Playlist | Pengaturan |
+| --- | --- |
+| ![Playlist](ui/playlist.png) | ![Pengaturan](ui/settings.png) |
+
+**Status:** ketiga tahap sudah dikerjakan. Gambar di atas adalah tangkapan layar aplikasi yang diambil oleh `test_ui` dengan video uji. Perbedaan dari rencana semula dicatat di bagian 8.
 
 ## 1. Keputusan desain
 
@@ -125,4 +129,13 @@ UI hanya membaca `PlaybackStats` dan `MediaInfo`, lalu mengirim aksi. UI tidak m
 
 ## 7. Perubahan PRD
 
-Setelah rencana ini disetujui, PRD §2 ditambah menu atas, volume, kontrol mouse, dan pilihan "Always show controls", dan §8 ditambah **Fase 6: UI pemutar** dengan kriteria selesai dari Tahap 1.
+PRD §2 sudah ditambah menu atas, volume, kontrol mouse, dan pilihan "Always show controls", dan §8 sudah ditambah **Fase 6: UI pemutar** dengan kriteria selesai dari Tahap 1.
+
+## 8. Perbedaan dari rencana semula
+
+- Bagian layar ada di `control_bar.cpp`, `menus.cpp`, `playlist_panel.cpp`, `panels.cpp`, dan `settings_panel.cpp`, semuanya milik satu kelas `PlayerUi`, bukan satu kelas per bagian.
+- Tombol di bar bawah berpindah file, bukan chapter. Chapter ada di menu Playback dan di `PgUp` / `PgDn`.
+- Setelah Stop, Play melanjutkan dari posisi terakhir; `Home` memutar dari awal.
+- "Open with" tidak didaftarkan diam-diam: pengguna menekan tombolnya di Settings > General, dan bisa menghapusnya lagi di sana.
+- Gambar kecil di seek bar berasal dari keyframe terdekat sebelum titik itu, jadi bisa meleset beberapa detik.
+- Vulkan validation layer masih belum terpasang, sehingga pemeriksaan di bagian 5 itu belum dilakukan.

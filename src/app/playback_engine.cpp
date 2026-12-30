@@ -21,7 +21,8 @@ namespace {
 } // namespace
 
 PlaybackEngine::PlaybackEngine(std::unique_ptr<audio::IAudioSink> audio_sink)
-    : audio_sink_(audio_sink ? std::move(audio_sink) : std::make_unique<audio::MiniaudioSink>()) {}
+    : audio_sink_(audio_sink ? std::move(audio_sink) : audio::create_native_audio_sink()),
+      custom_audio_sink_(audio_sink != nullptr) {}
 
 PlaybackEngine::~PlaybackEngine() noexcept {
     close();
@@ -71,6 +72,11 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
         requested_spec.period_frames = 480;
 
         auto sink_res = audio_sink_->open(requested_spec, &audio_callback_trampoline, this);
+        if (sink_res.is_err() && !custom_audio_sink_) {
+            core::Logger::warn("audio", "native audio sink failed; falling back to miniaudio");
+            audio_sink_ = std::make_unique<audio::MiniaudioSink>();
+            sink_res = audio_sink_->open(requested_spec, &audio_callback_trampoline, this);
+        }
         if (sink_res.is_err()) {
             close();
             return sink_res.error();
@@ -117,6 +123,7 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
 
     pacer_.reset();
     pacer_.configure(60.0, info.fps > 1.0 ? info.fps : 23.976);
+    dsp_chain_.reset();
 
     // Initialize lock-free video slot index ring.
     ready_video_slots_.reset();
@@ -544,8 +551,11 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     s.subtitle_track_count = static_cast<int32_t>(media_source_.info().subtitle_tracks.size());
     s.chapter_count = static_cast<int32_t>(media_source_.info().chapters.size());
     s.active_chapter = media_source_.chapter_index_at(s.position_ns);
+    s.audio_backend = audio_sink_ ? audio_sink_->backend_name() : std::string_view{"None"};
     s.hw_decode_active = hw_decode_active_.load(std::memory_order_acquire);
     s.zero_copy_active = zero_copy_active_.load(std::memory_order_acquire);
+    s.simd_avx2_active = dsp_chain_.avx2_active();
+    s.night_mode_enabled = dsp_chain_.night_mode_enabled();
     s.paused = paused_.load(std::memory_order_acquire);
     s.eof = is_eof();
     return s;
@@ -590,6 +600,12 @@ void PlaybackEngine::handle_audio_callback(float* out,
 
     const size_t frames_played = channels > 0 ? popped / static_cast<size_t>(channels) : 0;
     if (frames_played > 0) {
+        dsp::AudioBufferView view{};
+        view.interleaved = out;
+        view.frame_count = frames_played;
+        view.channel_count = channels;
+        view.sample_rate = static_cast<uint32_t>(audio_out_rate_);
+        dsp_chain_.process(view);
         clock_.advance_samples(frames_played);
     }
 }

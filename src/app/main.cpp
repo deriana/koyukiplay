@@ -185,6 +185,10 @@ int main(int argc, char** argv) {
                     engine.cycle_audio_track();
                 } else if (key == SDLK_S) {
                     engine.cycle_subtitle_track();
+                } else if (key == SDLK_V) {
+                    renderer.cycle_shader_mode();
+                } else if (key == SDLK_N) {
+                    engine.toggle_night_mode();
                 } else if (key == SDLK_T) {
                     engine.toggle_temporal_interpolation();
                 } else if (key == SDLK_F) {

@@ -94,13 +94,22 @@ void TelemetryHud::build_frame(std::string_view filename,
 
             ImGui::Separator();
 
-            ImGui::Text("Render   : %.1f FPS  |  GPU YUV Pass: %.3f ms",
+            const auto shader_name = gpu::shader_mode_name(gpu.shader_mode);
+            ImGui::Text("Render   : %.1f FPS  |  YUV %.3f ms  |  Upscale %.3f ms",
                         render_fps,
-                        gpu.yuv_pass_ms);
-            ImGui::Text("Pacer    : %.1f Hz | Jitter %.2f ms | Interp %s [T]",
+                        gpu.yuv_pass_ms,
+                        gpu.upscale_pass_ms);
+            ImGui::Text("Shader[V]: %.*s  |  Pacer %.1f Hz (Jitter %.2f ms, Interp %s [T])",
+                        static_cast<int>(shader_name.size()),
+                        shader_name.data(),
                         st.pacer.display_hz,
                         st.pacer.frame_jitter_ms,
                         st.pacer.interpolation_enabled ? "ON" : "OFF");
+            ImGui::Text("DSP      : %.*s | SIMD %s | Night DRC [N]: %s",
+                        static_cast<int>(st.audio_backend.size()),
+                        st.audio_backend.data(),
+                        st.simd_avx2_active ? "AVX2" : "Scalar",
+                        st.night_mode_enabled ? "ON" : "OFF");
             ImGui::Text("A/V Drift: %+.2f ms  |  Dropped: %llu",
                         st.av_drift_ms,
                         static_cast<unsigned long long>(st.dropped_frames));

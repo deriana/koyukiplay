@@ -10,6 +10,7 @@
 #include "decode/video_decoder.hpp"
 #include "demux/media_source.hpp"
 #include "demux/packet_queue.hpp"
+#include "dsp/dsp_chain.hpp"
 #include "subtitles/ass_renderer.hpp"
 #include "sync/av_synchronizer.hpp"
 #include "sync/frame_pacer.hpp"
@@ -49,8 +50,11 @@ struct PlaybackStats {
     int32_t subtitle_track_count{0};
     int32_t active_chapter{-1};
     int32_t chapter_count{0};
+    std::string_view audio_backend{"WASAPI"};
     bool hw_decode_active{false};
     bool zero_copy_active{false};
+    bool simd_avx2_active{false};
+    bool night_mode_enabled{false};
     bool paused{false};
     bool eof{false};
 };
@@ -93,6 +97,18 @@ public:
     void cycle_audio_track();
     [[nodiscard]] core::Result<void> set_subtitle_track(int32_t track_index);
     void cycle_subtitle_track();
+
+    // Real-time SIMD Audio DSP controls (lock-free atomic toggles)
+    void set_night_mode(bool enabled) noexcept { dsp_chain_.set_night_mode(enabled); }
+    void toggle_night_mode() noexcept { dsp_chain_.toggle_night_mode(); }
+    [[nodiscard]] bool night_mode_enabled() const noexcept {
+        return dsp_chain_.night_mode_enabled();
+    }
+    void set_voice_clarity(bool enabled) noexcept { dsp_chain_.set_voice_clarity(enabled); }
+    void set_eq_enabled(bool enabled) noexcept { dsp_chain_.set_eq_enabled(enabled); }
+    void set_eq_band_gain_db(size_t band, float gain_db) noexcept {
+        dsp_chain_.set_eq_band_gain_db(band, gain_db);
+    }
 
     // Display-aware 23.976 fps pacing + temporal interpolation control
     void configure_display_hz(double display_hz) noexcept;
@@ -138,8 +154,10 @@ private:
     sub::SubtitleOverlay subtitle_overlay_{};
     sync::AvSynchronizer sync_{};
     sync::FramePacer pacer_{};
+    dsp::DspChain dsp_chain_{};
     core::MediaClock clock_{};
     std::unique_ptr<audio::IAudioSink> audio_sink_{};
+    bool custom_audio_sink_{false};
 
     demux::BoundedPacketQueue video_pkt_queue_{128, 32U * 1024U * 1024U};
     demux::BoundedPacketQueue audio_pkt_queue_{256, 8U * 1024U * 1024U};

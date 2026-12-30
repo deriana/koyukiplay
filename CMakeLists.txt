@@ -15,6 +15,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KOYUKI_BUILD_APP "Build standalone SDL3 + Vulkan 1.3 koyukiplay executable" ON)
 option(KOYUKI_BUILD_TESTS "Build KoyukiPlay unit and integration tests" ON)
+option(KOYUKI_BUILD_BENCHMARKS "Build KoyukiPlay SIMD benchmarks" ON)
 option(KOYUKI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(KOYUKI_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(KOYUKI_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (Clang/GCC)" OFF)
@@ -117,6 +118,8 @@ add_library(koyuki_audio STATIC
     src/audio/audio_sink.hpp
     src/audio/miniaudio_sink.hpp
     src/audio/miniaudio_sink.cpp
+    src/audio/wasapi_sink.hpp
+    src/audio/wasapi_sink.cpp
     src/audio/null_audio_sink.hpp
 )
 add_library(koyuki::audio ALIAS koyuki_audio)
@@ -127,8 +130,34 @@ target_link_libraries(koyuki_audio
     PUBLIC koyuki::core
     PRIVATE koyuki_warnings
 )
-if(UNIX AND NOT APPLE)
+if(WIN32)
+    target_link_libraries(koyuki_audio PRIVATE ole32 avrt)
+elseif(UNIX AND NOT APPLE)
     target_link_libraries(koyuki_audio PRIVATE pthread dl m)
+endif()
+
+# ---------------------------------------------------------------------------
+# Phase 4: Custom SIMD Audio DSP (strictly free of FFmpeg, SDL3, Vulkan — PRD §10.2)
+# ---------------------------------------------------------------------------
+add_library(koyuki_dsp STATIC
+    src/dsp/dsp_node.hpp
+    src/dsp/simd/simd_kernels.hpp
+    src/dsp/simd/simd_scalar.cpp
+    src/dsp/simd/simd_avx2.cpp
+    src/dsp/dsp_nodes.hpp
+    src/dsp/dsp_nodes.cpp
+    src/dsp/dsp_chain.hpp
+    src/dsp/dsp_chain.cpp
+)
+add_library(koyuki::dsp ALIAS koyuki_dsp)
+target_link_libraries(koyuki_dsp
+    PUBLIC koyuki::core
+    PRIVATE koyuki_warnings
+)
+if(MSVC)
+    set_source_files_properties(src/dsp/simd/simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
+    set_source_files_properties(src/dsp/simd/simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 endif()
 
 find_package(FFmpeg REQUIRED)
@@ -168,6 +197,7 @@ target_link_libraries(koyuki_engine
         koyuki::core
         koyuki::sync
         koyuki::audio
+        koyuki::dsp
         koyuki::subtitles
         FFmpeg::FFmpeg
     PRIVATE
@@ -267,6 +297,7 @@ target_link_libraries(koyuki_imgui PUBLIC ${_koyuki_sdl3_target})
 include(CompileShaders)
 set(_koyuki_shader_headers "")
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/yuv_to_rgb.comp" yuv_to_rgb_comp_spv)
+koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/anime_upscale.comp" anime_upscale_comp_spv)
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert" present_vert_spv)
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag" present_frag_spv)
 koyuki_compile_shader(_koyuki_shader_headers "${CMAKE_CURRENT_SOURCE_DIR}/shaders/subtitle_blend.frag" subtitle_blend_frag_spv)
@@ -317,6 +348,15 @@ if(KOYUKI_BUILD_APP)
             ${_koyuki_sdl3_target}
     )
     koyuki_copy_runtime_dlls(koyukiplay)
+endif()
+
+if(KOYUKI_BUILD_BENCHMARKS)
+    add_executable(bench_dsp_simd benchmarks/bench_dsp_simd.cpp)
+    target_link_libraries(bench_dsp_simd
+        PRIVATE
+            koyuki::dsp
+            koyuki_warnings
+    )
 endif()
 
 if(KOYUKI_BUILD_TESTS)

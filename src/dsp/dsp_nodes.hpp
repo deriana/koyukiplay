@@ -9,6 +9,11 @@
 
 namespace koyuki::dsp {
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // padded due to alignas(32) AVX2 SIMD state alignment
+#endif
+
 struct BiquadCoeffs {
     float b0{1.0f};
     float b1{0.0f};
@@ -134,5 +139,9 @@ private:
     std::atomic<float> drive_{1.0f};
     std::atomic<float> ceiling_{0.99f};
 };
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace koyuki::dsp

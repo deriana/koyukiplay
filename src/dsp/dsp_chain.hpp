@@ -4,6 +4,11 @@
 
 namespace koyuki::dsp {
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // padded due to alignas(32) AVX2 SIMD state alignment
+#endif
+
 // Fixed pre-allocated real-time DSP chain (zero heap alloc, zero mutex inside process()):
 // NightModeDRC -> VoiceClarity -> 10-Band ParametricEQ -> TruePeakLimiter.
 class DspChain {
@@ -45,5 +50,9 @@ private:
     ParametricEqNode eq_;
     TruePeakLimiterNode limiter_;
 };
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace koyuki::dsp

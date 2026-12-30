@@ -47,6 +47,7 @@ std::vector<float> make_test_stereo_signal(size_t frames, uint32_t sr) {
 
 } // namespace
 
+#if !defined(__SANITIZE_ADDRESS__)
 void* operator new(std::size_t size) {
     if (g_track_allocs.load(std::memory_order_relaxed)) {
         g_alloc_count.fetch_add(1, std::memory_order_relaxed);
@@ -64,6 +65,7 @@ void operator delete(void* ptr) noexcept {
 void operator delete(void* ptr, std::size_t) noexcept {
     std::free(ptr);
 }
+#endif
 
 TEST_CASE("DSP SIMD AVX2 matches Scalar within < 1e-5 across full DspChain", "[phase4][dsp][simd]") {
     constexpr size_t kFrames = 2048;

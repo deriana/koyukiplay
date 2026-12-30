@@ -98,16 +98,18 @@ void parallel_biquad8_stereo_avx2(float* interleaved,
         const float xl_s = interleaved[f * 2];
         const float xr_s = interleaved[f * 2 + 1];
 
+        // Match scalar IEEE-754 mul+add/sub rounding to keep high-Q low-frequency IIR poles
+        // within < 1e-5 parity across thousands of samples (avoiding FMA rounding divergence).
         const __m256 xl = _mm256_set1_ps(xl_s);
-        const __m256 yl = _mm256_fmadd_ps(b0, xl, s1l);
-        s1l = _mm256_fmadd_ps(b1, xl, _mm256_fnmadd_ps(a1, yl, s2l));
-        s2l = _mm256_fnmadd_ps(a2, yl, _mm256_mul_ps(b2, xl));
+        const __m256 yl = _mm256_add_ps(_mm256_mul_ps(b0, xl), s1l);
+        s1l = _mm256_add_ps(_mm256_sub_ps(_mm256_mul_ps(b1, xl), _mm256_mul_ps(a1, yl)), s2l);
+        s2l = _mm256_sub_ps(_mm256_mul_ps(b2, xl), _mm256_mul_ps(a2, yl));
         const __m256 dl = _mm256_sub_ps(yl, xl);
 
         const __m256 xr = _mm256_set1_ps(xr_s);
-        const __m256 yr = _mm256_fmadd_ps(b0, xr, s1r);
-        s1r = _mm256_fmadd_ps(b1, xr, _mm256_fnmadd_ps(a1, yr, s2r));
-        s2r = _mm256_fnmadd_ps(a2, yr, _mm256_mul_ps(b2, xr));
+        const __m256 yr = _mm256_add_ps(_mm256_mul_ps(b0, xr), s1r);
+        s1r = _mm256_add_ps(_mm256_sub_ps(_mm256_mul_ps(b1, xr), _mm256_mul_ps(a1, yr)), s2r);
+        s2r = _mm256_sub_ps(_mm256_mul_ps(b2, xr), _mm256_mul_ps(a2, yr));
         const __m256 dr = _mm256_sub_ps(yr, xr);
 
         interleaved[f * 2] = xl_s + hsum256_ps(dl);

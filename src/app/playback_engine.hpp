@@ -59,6 +59,11 @@ struct PlaybackStats {
     bool eof{false};
 };
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // padded due to alignas(64)/alignas(32) lock-free & SIMD members
+#endif
+
 // Coordinates the 5 isolated thread domains (PRD §3.2):
 // Main/Render, Demuxer, Video Decoder, Audio Decoder, and OS Real-Time Audio Callback.
 class PlaybackEngine {
@@ -207,5 +212,9 @@ private:
     std::thread video_thread_{};
     std::thread audio_thread_{};
 };
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace koyuki::app

@@ -14,6 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KOYUKI_BUILD_APP "Build standalone SDL3 + Vulkan 1.3 koyukiplay executable" ON)
+option(KOYUKI_BUILD_SHARED "Build koyukiplay shared library (koyukiplay.dll / libkoyukiplay.so)" ON)
 option(KOYUKI_BUILD_TESTS "Build KoyukiPlay unit and integration tests" ON)
 option(KOYUKI_BUILD_BENCHMARKS "Build KoyukiPlay SIMD benchmarks" ON)
 option(KOYUKI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
@@ -350,6 +351,37 @@ if(KOYUKI_BUILD_APP)
     koyuki_copy_runtime_dlls(koyukiplay)
 endif()
 
+if(KOYUKI_BUILD_SHARED)
+    add_library(koyukiplay_shared SHARED
+        include/koyukiplay/c_api.h
+        src/c_api/c_api.cpp
+    )
+    add_library(koyuki::shared ALIAS koyukiplay_shared)
+    set_target_properties(koyukiplay_shared PROPERTIES
+        OUTPUT_NAME "koyukiplay"
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        WINDOWS_EXPORT_ALL_SYMBOLS OFF
+        PUBLIC_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/koyukiplay/c_api.h"
+    )
+    target_include_directories(koyukiplay_shared
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:include>
+    )
+    target_compile_definitions(koyukiplay_shared
+        PRIVATE KOYUKI_BUILDING_DLL=1
+        INTERFACE KOYUKI_SHARED=1
+    )
+    target_link_libraries(koyukiplay_shared
+        PRIVATE
+            koyuki::engine
+            koyuki_warnings
+    )
+    koyuki_copy_runtime_dlls(koyukiplay_shared)
+endif()
+
 if(KOYUKI_BUILD_BENCHMARKS)
     add_executable(bench_dsp_simd benchmarks/bench_dsp_simd.cpp)
     target_link_libraries(bench_dsp_simd
@@ -364,3 +396,47 @@ if(KOYUKI_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# ---------------------------------------------------------------------------
+# Phase 5: Install & Release Packaging (Windows x64 / Linux x64)
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+
+if(KOYUKI_BUILD_APP)
+    install(TARGETS koyukiplay
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
+
+if(KOYUKI_BUILD_SHARED)
+    install(TARGETS koyukiplay_shared
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/koyukiplay"
+    )
+endif()
+
+if(WIN32)
+    if(FFMPEG_BIN_DIR AND EXISTS "${FFMPEG_BIN_DIR}")
+        file(GLOB _install_ffmpeg_dlls "${FFMPEG_BIN_DIR}/*.dll")
+        if(_install_ffmpeg_dlls)
+            install(FILES ${_install_ffmpeg_dlls} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        endif()
+    endif()
+    if(LIBASS_DLL AND EXISTS "${LIBASS_DLL}")
+        install(FILES "${LIBASS_DLL}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+endif()
+
+install(FILES LICENSE README.md DESTINATION ".")
+
+set(CPACK_PACKAGE_NAME "koyukiplay")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+if(WIN32)
+    set(CPACK_GENERATOR "ZIP")
+else()
+    set(CPACK_GENERATOR "TGZ")
+endif()
+include(CPack)

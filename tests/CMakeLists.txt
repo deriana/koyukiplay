@@ -23,7 +23,6 @@ function(koyuki_add_test target_name source_file)
             koyuki::core
             Catch2::Catch2WithMain
             koyuki_warnings
-            koyuki_sanitizers
     )
     catch_discover_tests(${target_name})
 endfunction()

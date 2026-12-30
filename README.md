@@ -6,7 +6,7 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 
 ## Current Status
 
-- **Phase 0 — Toolchain, Core Primitives & Test Harness:** In progress / foundational core primitives (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`) and Catch2 unit/stress tests.
+- **Phase 0 — Toolchain, Core Primitives & Test Harness:** Complete (`Result`, `Logger`, `SpscRingBuffer`, `MediaClock`, `FramePool`, Catch2 unit & 10M-op stress tests).
 
 ## Building & Testing
 

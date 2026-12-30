@@ -38,10 +38,11 @@ else()
     )
 endif()
 
-add_library(koyuki_sanitizers INTERFACE)
+# Apply sanitizer flags globally so fetched dependencies (e.g. Catch2) share the same
+# STL annotation ABI (MSVC /fsanitize=address) and sanitizer instrumentation (TSan/ASan).
 if(MSVC)
     if(KOYUKI_ENABLE_ASAN)
-        target_compile_options(koyuki_sanitizers INTERFACE /fsanitize=address)
+        add_compile_options(/fsanitize=address)
     endif()
     if(KOYUKI_ENABLE_UBSAN OR KOYUKI_ENABLE_TSAN)
         message(WARNING "UBSan/TSan presets require Clang or GCC; ignoring on MSVC.")
@@ -59,13 +60,8 @@ else()
     endif()
     if(_koyuki_san_flags)
         string(JOIN "," _koyuki_san_csv ${_koyuki_san_flags})
-        target_compile_options(koyuki_sanitizers INTERFACE
-            "-fsanitize=${_koyuki_san_csv}"
-            -fno-omit-frame-pointer
-        )
-        target_link_options(koyuki_sanitizers INTERFACE
-            "-fsanitize=${_koyuki_san_csv}"
-        )
+        add_compile_options("-fsanitize=${_koyuki_san_csv}" -fno-omit-frame-pointer)
+        add_link_options("-fsanitize=${_koyuki_san_csv}")
     endif()
 endif()
 
@@ -89,7 +85,6 @@ target_include_directories(koyuki_core
 target_link_libraries(koyuki_core
     PRIVATE
         koyuki_warnings
-        koyuki_sanitizers
 )
 
 if(KOYUKI_BUILD_TESTS)

@@ -42,21 +42,15 @@ public:
         return Result(std::in_place_index<1>, std::move(error));
     }
 
-    constexpr Result(const T& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
-        requires(!std::is_same_v<T, E> && std::is_copy_constructible_v<T>)
-        : storage_(std::in_place_index<0>, value) {}
+    template <typename U>
+        requires(!std::is_same_v<T, E> && std::is_same_v<std::remove_cvref_t<U>, T>)
+    constexpr Result(U&& value) noexcept(std::is_nothrow_constructible_v<T, U&&>)
+        : storage_(std::in_place_index<0>, std::forward<U>(value)) {}
 
-    constexpr Result(T&& value) noexcept(std::is_nothrow_move_constructible_v<T>)
-        requires(!std::is_same_v<T, E>)
-        : storage_(std::in_place_index<0>, std::move(value)) {}
-
-    constexpr Result(const E& error) noexcept(std::is_nothrow_copy_constructible_v<E>)
-        requires(!std::is_same_v<T, E> && std::is_copy_constructible_v<E>)
-        : storage_(std::in_place_index<1>, error) {}
-
-    constexpr Result(E&& error) noexcept(std::is_nothrow_move_constructible_v<E>)
-        requires(!std::is_same_v<T, E>)
-        : storage_(std::in_place_index<1>, std::move(error)) {}
+    template <typename U>
+        requires(!std::is_same_v<T, E> && std::is_same_v<std::remove_cvref_t<U>, E>)
+    constexpr Result(U&& error) noexcept(std::is_nothrow_constructible_v<E, U&&>)
+        : storage_(std::in_place_index<1>, std::forward<U>(error)) {}
 
     [[nodiscard]] constexpr bool is_ok() const noexcept { return storage_.index() == 0; }
     [[nodiscard]] constexpr bool is_err() const noexcept { return storage_.index() == 1; }

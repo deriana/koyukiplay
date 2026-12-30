@@ -86,3 +86,15 @@ target_compile_definitions(test_phase3_anime
 )
 koyuki_copy_runtime_dlls(test_phase3_anime)
 catch_discover_tests(test_phase3_anime)
+
+add_executable(test_dsp_simd test_dsp_simd.cpp)
+target_link_libraries(test_dsp_simd
+    PRIVATE
+        koyuki::dsp
+        koyuki::gpu
+        koyuki_shaders
+        Catch2::Catch2WithMain
+        koyuki_warnings
+)
+koyuki_copy_runtime_dlls(test_dsp_simd)
+catch_discover_tests(test_dsp_simd)

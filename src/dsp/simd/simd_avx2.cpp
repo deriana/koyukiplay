@@ -1,0 +1,141 @@
+#include "dsp/simd/simd_kernels.hpp"
+
+#include <algorithm>
+#include <limits>
+
+#if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
+#include <immintrin.h>
+#define KOYUKI_COMPILED_WITH_AVX2 1
+#else
+#define KOYUKI_COMPILED_WITH_AVX2 0
+#endif
+
+namespace koyuki::dsp::simd {
+
+#if KOYUKI_COMPILED_WITH_AVX2
+
+namespace {
+
+[[nodiscard]] inline float hsum256_ps(__m256 v) noexcept {
+    const __m128 lo = _mm256_castps256_ps128(v);
+    const __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 s = _mm_add_ps(lo, hi);
+    __m128 shuf = _mm_movehdup_ps(s);
+    s = _mm_add_ps(s, shuf);
+    shuf = _mm_movehl_ps(shuf, s);
+    s = _mm_add_ss(s, shuf);
+    return _mm_cvtss_f32(s);
+}
+
+} // namespace
+
+void apply_gain_avx2(float* samples, size_t count, float gain) noexcept {
+    const __m256 vg = _mm256_set1_ps(gain);
+    size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        const __m256 x = _mm256_loadu_ps(samples + i);
+        _mm256_storeu_ps(samples + i, _mm256_mul_ps(x, vg));
+    }
+    if (i < count) {
+        apply_gain_scalar(samples + i, count - i, gain);
+    }
+}
+
+void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept {
+    const float ceil_clamped = std::clamp(ceiling, 0.01f, 1.0f);
+
+    const __m256 v_drive = _mm256_set1_ps(drive);
+    const __m256 v_ceil = _mm256_set1_ps(ceil_clamped);
+    const __m256 v_neg_ceil = _mm256_set1_ps(-ceil_clamped);
+    const __m256 v_pos3 = _mm256_set1_ps(3.0f);
+    const __m256 v_neg3 = _mm256_set1_ps(-3.0f);
+    const __m256 v_27 = _mm256_set1_ps(27.0f);
+    const __m256 v_9 = _mm256_set1_ps(9.0f);
+    const __m256 v_inf = _mm256_set1_ps(std::numeric_limits<float>::infinity());
+    const __m256 v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+
+    size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        const __m256 raw = _mm256_loadu_ps(samples + i);
+
+        // Zero out NaN and +/-Inf lanes before shaping (abs(raw) < +Inf is true iff finite).
+        const __m256 abs_raw = _mm256_and_ps(raw, v_abs_mask);
+        const __m256 finite_mask = _mm256_cmp_ps(abs_raw, v_inf, _CMP_LT_OQ);
+        const __m256 safe_raw = _mm256_and_ps(raw, finite_mask);
+
+        const __m256 driven = _mm256_mul_ps(safe_raw, v_drive);
+        const __m256 x = _mm256_max_ps(v_neg3, _mm256_min_ps(v_pos3, driven));
+        const __m256 x2 = _mm256_mul_ps(x, x);
+
+        const __m256 num = _mm256_mul_ps(x, _mm256_add_ps(v_27, x2));
+        const __m256 den = _mm256_fmadd_ps(v_9, x2, v_27);
+        const __m256 shaped = _mm256_mul_ps(_mm256_div_ps(num, den), v_ceil);
+        const __m256 out = _mm256_max_ps(v_neg_ceil, _mm256_min_ps(v_ceil, shaped));
+
+        _mm256_storeu_ps(samples + i, out);
+    }
+
+    if (i < count) {
+        soft_limit_scalar(samples + i, count - i, drive, ceiling);
+    }
+}
+
+void parallel_biquad8_stereo_avx2(float* interleaved,
+                                  size_t frame_count,
+                                  ParallelBiquad8State& st) noexcept {
+    const __m256 b0 = _mm256_load_ps(st.b0.data());
+    const __m256 b1 = _mm256_load_ps(st.b1.data());
+    const __m256 b2 = _mm256_load_ps(st.b2.data());
+    const __m256 a1 = _mm256_load_ps(st.a1.data());
+    const __m256 a2 = _mm256_load_ps(st.a2.data());
+
+    __m256 s1l = _mm256_load_ps(st.s1_l.data());
+    __m256 s2l = _mm256_load_ps(st.s2_l.data());
+    __m256 s1r = _mm256_load_ps(st.s1_r.data());
+    __m256 s2r = _mm256_load_ps(st.s2_r.data());
+
+    for (size_t f = 0; f < frame_count; ++f) {
+        const float xl_s = interleaved[f * 2];
+        const float xr_s = interleaved[f * 2 + 1];
+
+        const __m256 xl = _mm256_set1_ps(xl_s);
+        const __m256 yl = _mm256_fmadd_ps(b0, xl, s1l);
+        s1l = _mm256_fmadd_ps(b1, xl, _mm256_fnmadd_ps(a1, yl, s2l));
+        s2l = _mm256_fnmadd_ps(a2, yl, _mm256_mul_ps(b2, xl));
+        const __m256 dl = _mm256_sub_ps(yl, xl);
+
+        const __m256 xr = _mm256_set1_ps(xr_s);
+        const __m256 yr = _mm256_fmadd_ps(b0, xr, s1r);
+        s1r = _mm256_fmadd_ps(b1, xr, _mm256_fnmadd_ps(a1, yr, s2r));
+        s2r = _mm256_fnmadd_ps(a2, yr, _mm256_mul_ps(b2, xr));
+        const __m256 dr = _mm256_sub_ps(yr, xr);
+
+        interleaved[f * 2] = xl_s + hsum256_ps(dl);
+        interleaved[f * 2 + 1] = xr_s + hsum256_ps(dr);
+    }
+
+    _mm256_store_ps(st.s1_l.data(), s1l);
+    _mm256_store_ps(st.s2_l.data(), s2l);
+    _mm256_store_ps(st.s1_r.data(), s1r);
+    _mm256_store_ps(st.s2_r.data(), s2r);
+}
+
+#else
+
+void apply_gain_avx2(float* samples, size_t count, float gain) noexcept {
+    apply_gain_scalar(samples, count, gain);
+}
+
+void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept {
+    soft_limit_scalar(samples, count, drive, ceiling);
+}
+
+void parallel_biquad8_stereo_avx2(float* interleaved,
+                                  size_t frame_count,
+                                  ParallelBiquad8State& st) noexcept {
+    parallel_biquad8_stereo_scalar(interleaved, frame_count, st);
+}
+
+#endif
+
+} // namespace koyuki::dsp::simd

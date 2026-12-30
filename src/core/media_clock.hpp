@@ -42,6 +42,9 @@ public:
     void advance_samples(uint64_t frames) noexcept;
 
     [[nodiscard]] int64_t now_ns() const noexcept;
+    // Smooth sub-callback clock for VSync frame pacing (interpolates up to 25 ms between audio
+    // hardware callbacks without altering exact sample-accurate now_ns()).
+    [[nodiscard]] int64_t interpolated_now_ns() const noexcept;
     [[nodiscard]] int64_t base_pts_ns() const noexcept;
     [[nodiscard]] uint64_t samples_played() const noexcept;
     [[nodiscard]] double speed() const noexcept;
@@ -60,6 +63,7 @@ private:
     std::atomic<uint32_t> sample_rate_{kDefaultSampleRate};
     std::atomic<int64_t> hw_latency_ns_{0};
     std::atomic<uint64_t> reset_epoch_{0};
+    std::atomic<int64_t> last_advance_steady_ns_{0};
 
     // Audio-callback-thread-local carry state (single writer, isolated from control atomics).
     alignas(kCacheLineSize) uint64_t audio_seen_epoch_{0};

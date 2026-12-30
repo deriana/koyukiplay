@@ -359,6 +359,7 @@ if(KOYUKI_BUILD_SHARED)
     add_library(koyuki::shared ALIAS koyukiplay_shared)
     set_target_properties(koyukiplay_shared PROPERTIES
         OUTPUT_NAME "koyukiplay"
+        PDB_NAME "koyukiplay_dll"
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON

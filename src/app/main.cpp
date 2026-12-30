@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -144,6 +145,10 @@ int main(int argc, char** argv) {
     }
 
     koyuki::app::TelemetryHud hud;
+    // Keep presented VideoFrame handles alive across Vulkan's kFramesInFlight=2 pipeline so
+    // the decoder never overwrites a D3D11 shared surface or staging plane while GPU reads it.
+    std::array<koyuki::core::FramePool<koyuki::decode::VideoFrame>::Handle, 3> in_flight_frames_{};
+    size_t in_flight_idx = 0;
     bool fullscreen = false;
     bool running = true;
 
@@ -232,6 +237,11 @@ int main(int argc, char** argv) {
             koyuki::core::Logger::error("gpu.vk", render_res.error().message);
         }
 
+        // Retain the submitted frame for 3 vsync ticks (> kFramesInFlight=2) before releasing
+        // its FramePool / D3D11 shared surface slot back to the video decoder thread.
+        in_flight_frames_[in_flight_idx] = std::move(frame);
+        in_flight_idx = (in_flight_idx + 1u) % in_flight_frames_.size();
+
         ++fps_frames;
         const uint64_t now_ms = SDL_GetTicks();
         if (now_ms - fps_window_start_ms >= 500) {
@@ -261,6 +271,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    for (auto& h : in_flight_frames_) {
+        h.reset();
+    }
     engine.close();
     renderer.shutdown();
     return 0;

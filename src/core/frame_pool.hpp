@@ -56,6 +56,7 @@ public:
         }
 
         [[nodiscard]] explicit operator bool() const noexcept { return pool_ != nullptr; }
+        [[nodiscard]] uint32_t slot_index() const noexcept { return index_; }
 
         [[nodiscard]] T* get() noexcept {
             return pool_ != nullptr ? &pool_->slots_[index_].value : nullptr;

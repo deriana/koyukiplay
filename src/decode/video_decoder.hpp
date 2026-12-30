@@ -26,7 +26,8 @@ public:
 
     [[nodiscard]] core::Result<bool> send_packet(const AVPacket* pkt);
     [[nodiscard]] core::Result<DecodeStatus> receive_frame(VideoFrame& out_frame,
-                                                           uint64_t seek_epoch);
+                                                           uint64_t seek_epoch,
+                                                           uint32_t pool_slot_index = 0);
 
     void flush() noexcept;
 

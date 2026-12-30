@@ -1,9 +1,19 @@
 #include "core/media_clock.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace koyuki::core {
+
+namespace {
+
+[[nodiscard]] int64_t steady_clock_ns() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+}
+
+} // namespace
 
 MediaClock::MediaClock(uint32_t sample_rate, int64_t hw_latency_ns) noexcept {
     configure(sample_rate, hw_latency_ns);
@@ -25,6 +35,7 @@ void MediaClock::seek_ns(int64_t target_pts_ns) noexcept {
     base_pts_ns_.store(target_pts_ns, std::memory_order_release);
     current_pts_ns_.store(target_pts_ns, std::memory_order_release);
     samples_played_.store(0, std::memory_order_release);
+    last_advance_steady_ns_.store(0, std::memory_order_release);
     // Epoch increment signals the audio callback thread to clear its sub-nanosecond carry.
     reset_epoch_.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -72,6 +83,7 @@ void MediaClock::advance_samples(uint64_t frames) noexcept {
 
     samples_played_.fetch_add(frames, std::memory_order_relaxed);
     current_pts_ns_.fetch_add(whole_ns, std::memory_order_release);
+    last_advance_steady_ns_.store(steady_clock_ns(), std::memory_order_release);
 }
 
 int64_t MediaClock::now_ns() const noexcept {
@@ -83,6 +95,27 @@ int64_t MediaClock::now_ns() const noexcept {
     const auto latency_media_ns = static_cast<int64_t>(static_cast<double>(latency) * spd);
     const int64_t compensated = pts - latency_media_ns;
     return compensated < base ? base : compensated;
+}
+
+int64_t MediaClock::interpolated_now_ns() const noexcept {
+    const int64_t base_now = now_ns();
+    if (paused_.load(std::memory_order_acquire) ||
+        samples_played_.load(std::memory_order_acquire) == 0) {
+        return base_now;
+    }
+    const int64_t last_ns = last_advance_steady_ns_.load(std::memory_order_acquire);
+    if (last_ns <= 0) {
+        return base_now;
+    }
+    const int64_t wall_delta = steady_clock_ns() - last_ns;
+    if (wall_delta <= 0) {
+        return base_now;
+    }
+    // Cap interpolation to 25 ms so underruns or paused sinks never let the clock run away.
+    constexpr int64_t kMaxInterpNs = 25'000'000LL;
+    const int64_t clamped_wall = std::min(wall_delta, kMaxInterpNs);
+    const double spd = speed_.load(std::memory_order_acquire);
+    return base_now + static_cast<int64_t>(static_cast<double>(clamped_wall) * spd);
 }
 
 int64_t MediaClock::base_pts_ns() const noexcept {

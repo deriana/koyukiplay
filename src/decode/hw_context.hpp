@@ -39,7 +39,9 @@ struct AdapterLuid {
 // for zero-copy D3D11VA -> Vulkan interop (VK_KHR_external_memory_win32).
 class HwContext {
 public:
-    static constexpr uint32_t kSharedSurfaceCount = 4;
+    // Must be >= PlaybackEngine::kVideoPoolSize so every FramePool slot owns a unique
+    // shared VRAM texture and the decoder can never overwrite an unpresented frame.
+    static constexpr uint32_t kSharedSurfaceCount = 16;
 
     HwContext() noexcept;
     ~HwContext() noexcept;
@@ -58,9 +60,12 @@ public:
     [[nodiscard]] AVBufferRef* device_ref() const noexcept;
     [[nodiscard]] AdapterLuid adapter_luid() const noexcept { return adapter_luid_; }
 
-    // GPU-to-GPU VRAM copy from FFmpeg D3D11VA decoder slice into a shared NT-handle texture.
+    // GPU-to-GPU VRAM copy from FFmpeg D3D11VA decoder slice into the dedicated shared
+    // NT-handle texture bound to `pool_slot_index`, synchronized via D3D11 event query.
     // Returns false if zero-copy export is unsupported or fails (caller falls back safely).
-    [[nodiscard]] bool export_d3d11_frame(const AVFrame* hw_frame, VideoFrame& out_frame) noexcept;
+    [[nodiscard]] bool export_d3d11_frame(const AVFrame* hw_frame,
+                                          uint32_t pool_slot_index,
+                                          VideoFrame& out_frame) noexcept;
 
 private:
     struct Impl;

@@ -259,6 +259,7 @@ struct VulkanRenderer::Impl {
     VkExtent2D swapchain_extent{0, 0};
     std::vector<VkImage> swapchain_images{};
     std::vector<VkImageView> swapchain_views{};
+    std::vector<VkSemaphore> swapchain_render_finished{};
 
     VkCommandPool cmd_pool{VK_NULL_HANDLE};
     VkQueryPool timestamp_pool{VK_NULL_HANDLE};
@@ -666,6 +667,12 @@ struct VulkanRenderer::Impl {
 #endif
 
     void destroy_swapchain() noexcept {
+        for (VkSemaphore s : swapchain_render_finished) {
+            if (s != VK_NULL_HANDLE) {
+                vkDestroySemaphore(device, s, nullptr);
+            }
+        }
+        swapchain_render_finished.clear();
         for (VkImageView v : swapchain_views) {
             if (v != VK_NULL_HANDLE) {
                 vkDestroyImageView(device, v, nullptr);
@@ -762,6 +769,7 @@ struct VulkanRenderer::Impl {
         vkGetSwapchainImagesKHR(device, swapchain, &actual_count, swapchain_images.data());
 
         swapchain_views.resize(actual_count, VK_NULL_HANDLE);
+        swapchain_render_finished.resize(actual_count, VK_NULL_HANDLE);
         for (uint32_t i = 0; i < actual_count; ++i) {
             VkImageViewCreateInfo v_info{};
             v_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -774,6 +782,12 @@ struct VulkanRenderer::Impl {
             res = vkCreateImageView(device, &v_info, nullptr, &swapchain_views[i]);
             if (res != VK_SUCCESS) {
                 return vk_error(res, "vkCreateImageView(swapchain) failed");
+            }
+            VkSemaphoreCreateInfo sem_ci{};
+            sem_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            res = vkCreateSemaphore(device, &sem_ci, nullptr, &swapchain_render_finished[i]);
+            if (res != VK_SUCCESS) {
+                return vk_error(res, "vkCreateSemaphore(swapchain) failed");
             }
         }
 
@@ -2331,6 +2345,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
 
     vkEndCommandBuffer(fs.cmd);
 
+    VkSemaphore render_done_sem = impl_->swapchain_render_finished[img_index];
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -2340,7 +2355,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &fs.cmd;
     submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &fs.render_finished;
+    submit.pSignalSemaphores = &render_done_sem;
 
     VkResult sub_res = vkQueueSubmit(impl_->queue, 1, &submit, fs.in_flight);
     if (sub_res != VK_SUCCESS) {
@@ -2350,7 +2365,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     VkPresentInfoKHR pres{};
     pres.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     pres.waitSemaphoreCount = 1;
-    pres.pWaitSemaphores = &fs.render_finished;
+    pres.pWaitSemaphores = &render_done_sem;
     pres.swapchainCount = 1;
     pres.pSwapchains = &impl_->swapchain;
     pres.pImageIndices = &img_index;

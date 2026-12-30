@@ -3,6 +3,7 @@
 #include "core/logger.hpp"
 
 #include <cstring>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -44,9 +45,14 @@ using AVBufferRefPtr = std::unique_ptr<AVBufferRef, AVBufferRefDeleter>;
 #if defined(_WIN32)
 struct SharedSurfaceSlot {
     ID3D11Texture2D* texture{nullptr};
+    ID3D11Query* copy_done_query{nullptr};
     HANDLE nt_handle{nullptr};
 
     void release() noexcept {
+        if (copy_done_query != nullptr) {
+            copy_done_query->Release();
+            copy_done_query = nullptr;
+        }
         if (nt_handle != nullptr) {
             CloseHandle(nt_handle);
             nt_handle = nullptr;
@@ -103,9 +109,18 @@ struct HwContext::Impl {
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
+        D3D11_QUERY_DESC qdesc{};
+        qdesc.Query = D3D11_QUERY_EVENT;
+
         for (auto& slot : shared_slots) {
             HRESULT hr = dev->CreateTexture2D(&desc, nullptr, &slot.texture);
             if (FAILED(hr) || slot.texture == nullptr) {
+                release_shared_surfaces();
+                return false;
+            }
+
+            hr = dev->CreateQuery(&qdesc, &slot.copy_done_query);
+            if (FAILED(hr) || slot.copy_done_query == nullptr) {
                 release_shared_surfaces();
                 return false;
             }
@@ -220,10 +235,13 @@ AVBufferRef* HwContext::device_ref() const noexcept {
     return impl_ ? impl_->device_ref.get() : nullptr;
 }
 
-bool HwContext::export_d3d11_frame(const AVFrame* hw_frame, VideoFrame& out_frame) noexcept {
+bool HwContext::export_d3d11_frame(const AVFrame* hw_frame,
+                                   uint32_t pool_slot_index,
+                                   VideoFrame& out_frame) noexcept {
 #if defined(_WIN32)
     if (!impl_ || !impl_->device_ref || hw_frame == nullptr ||
-        hw_frame->format != AV_PIX_FMT_D3D11 || hw_frame->data[0] == nullptr) {
+        hw_frame->format != AV_PIX_FMT_D3D11 || hw_frame->data[0] == nullptr ||
+        pool_slot_index >= kSharedSurfaceCount) {
         return false;
     }
 
@@ -264,9 +282,8 @@ bool HwContext::export_d3d11_frame(const AVFrame* hw_frame, VideoFrame& out_fram
         return false;
     }
 
-    const uint32_t slot_idx = impl_->next_slot;
-    impl_->next_slot = (impl_->next_slot + 1) % kSharedSurfaceCount;
-    SharedSurfaceSlot& slot = impl_->shared_slots[slot_idx];
+    // Bind strictly to the caller's FramePool slot index so no unpresented frame is ever overwritten.
+    SharedSurfaceSlot& slot = impl_->shared_slots[pool_slot_index];
 
     D3D11_BOX src_box{};
     src_box.left = 0;
@@ -276,10 +293,23 @@ bool HwContext::export_d3d11_frame(const AVFrame* hw_frame, VideoFrame& out_fram
     src_box.bottom = h;
     src_box.back = 1;
 
-    // GPU-to-GPU VRAM copy (no system RAM copy-back).
+    // GPU-to-GPU VRAM copy + D3D11 event query wait on the decoder thread guarantees
+    // cross-API coherence before Vulkan samples this shared texture in yuv_to_rgb.comp.
     d3d11_ctx->device_context->CopySubresourceRegion(
         slot.texture, 0, 0, 0, 0, src_tex, src_slice, &src_box);
+    d3d11_ctx->device_context->End(slot.copy_done_query);
     d3d11_ctx->device_context->Flush();
+
+    for (int spin = 0; spin < 2000; ++spin) {
+        const HRESULT qhr = d3d11_ctx->device_context->GetData(
+            slot.copy_done_query, nullptr, 0, 0);
+        if (qhr == S_OK || FAILED(qhr)) {
+            break;
+        }
+        if (spin > 32) {
+            std::this_thread::yield();
+        }
+    }
 
     if (d3d11_ctx->unlock != nullptr) {
         d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
@@ -292,11 +322,12 @@ bool HwContext::export_d3d11_frame(const AVFrame* hw_frame, VideoFrame& out_fram
     out_frame.hw_decoded = true;
     out_frame.zero_copy = true;
     out_frame.shared_nt_handle = slot.nt_handle;
-    out_frame.shared_slot_index = slot_idx;
+    out_frame.shared_slot_index = pool_slot_index;
     out_frame.shared_generation = impl_->generation;
     return true;
 #else
     (void)hw_frame;
+    (void)pool_slot_index;
     (void)out_frame;
     return false;
 #endif

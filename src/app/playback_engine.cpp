@@ -386,7 +386,8 @@ void PlaybackEngine::on_display_tick(int64_t now_ns) noexcept {
 }
 
 float PlaybackEngine::compute_blend_alpha() noexcept {
-    return pacer_.compute_blend_alpha(has_audio_ ? clock_.now_ns() : video_only_base_pts_ns_);
+    return pacer_.compute_blend_alpha(
+        has_audio_ ? clock_.interpolated_now_ns() : video_only_base_pts_ns_);
 }
 
 core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() noexcept {
@@ -425,7 +426,7 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
             if (!audio_clock_primed_.load(std::memory_order_acquire)) {
                 return {};
             }
-            master_clock_ns = clock_.now_ns();
+            master_clock_ns = clock_.interpolated_now_ns();
         } else {
             const int64_t elapsed = steady_now_ns() - video_only_anchor_ns_;
             master_clock_ns = video_only_base_pts_ns_ +
@@ -750,7 +751,8 @@ void PlaybackEngine::video_decode_thread_main() {
                     break;
                 }
 
-                auto recv_res = video_decoder_.receive_frame(*frame_handle, local_epoch);
+                auto recv_res = video_decoder_.receive_frame(
+                    *frame_handle, local_epoch, frame_handle.slot_index());
                 if (recv_res.is_err()) {
                     frame_handle.reset();
                     core::Logger::warn("decode.video", recv_res.error().message);

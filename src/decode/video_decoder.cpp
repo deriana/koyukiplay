@@ -203,7 +203,9 @@ core::Result<bool> VideoDecoder::send_packet(const AVPacket* pkt) {
     return demux::ffmpeg_error(ret, "avcodec_send_packet failed for video");
 }
 
-core::Result<DecodeStatus> VideoDecoder::receive_frame(VideoFrame& out_frame, uint64_t seek_epoch) {
+core::Result<DecodeStatus> VideoDecoder::receive_frame(VideoFrame& out_frame,
+                                                       uint64_t seek_epoch,
+                                                       uint32_t pool_slot_index) {
     if (!codec_ctx_ || !raw_frame_) {
         return core::Error{core::ErrorCode::NotInitialized, "VideoDecoder is not open"};
     }
@@ -235,7 +237,7 @@ core::Result<DecodeStatus> VideoDecoder::receive_frame(VideoFrame& out_frame, ui
 
     if (is_hw_frame) {
         if (prefer_zero_copy_ && hw_ctx_ != nullptr && src_fmt == AV_PIX_FMT_D3D11 &&
-            hw_ctx_->export_d3d11_frame(raw_frame_.get(), out_frame)) {
+            hw_ctx_->export_d3d11_frame(raw_frame_.get(), pool_slot_index, out_frame)) {
             zero_copy_active_ = true;
             av_frame_unref(raw_frame_.get());
             return DecodeStatus::FrameReady;

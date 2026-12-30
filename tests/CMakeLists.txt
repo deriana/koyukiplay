@@ -99,6 +99,74 @@ target_link_libraries(test_dsp_simd
 koyuki_copy_runtime_dlls(test_dsp_simd)
 catch_discover_tests(test_dsp_simd)
 
+# Tiny files with known content for the regression tests. Each audio track is a ramp of
+# (seconds since its start) / 20, and sync.mkv has a single keyframe.
+set(KOYUKI_REGRESSION_MEDIA_DIR "${CMAKE_CURRENT_BINARY_DIR}/regression_media")
+file(MAKE_DIRECTORY "${KOYUKI_REGRESSION_MEDIA_DIR}")
+find_program(KOYUKI_FFMPEG_EXECUTABLE ffmpeg HINTS "${FFMPEG_BIN_DIR}")
+if(KOYUKI_FFMPEG_EXECUTABLE)
+    set(_cues "${KOYUKI_REGRESSION_MEDIA_DIR}/cues.srt")
+    file(CONFIGURE OUTPUT "${_cues}" @ONLY CONTENT [[
+1
+00:00:01,000 --> 00:00:02,000
+<i>Bottom</i> line
+
+2
+00:00:02,500 --> 00:00:03,500
+{\an8}Top line
+]])
+    set(_ffmpeg ${KOYUKI_FFMPEG_EXECUTABLE} -hide_banner -loglevel error -nostdin -y)
+    set(_video -c:v mpeg4 -g 600 -bf 0 -sc_threshold 1000000000 -q:v 8)
+    set(_audio -c:a flac)
+    function(koyuki_regression_media name)
+        add_custom_command(
+            OUTPUT "${KOYUKI_REGRESSION_MEDIA_DIR}/${name}"
+            COMMAND ${_ffmpeg} ${ARGN} "${KOYUKI_REGRESSION_MEDIA_DIR}/${name}"
+            VERBATIM
+        )
+        set_property(GLOBAL APPEND PROPERTY KOYUKI_REGRESSION_MEDIA
+            "${KOYUKI_REGRESSION_MEDIA_DIR}/${name}")
+    endfunction()
+
+    koyuki_regression_media(sync.mkv
+        -f lavfi -i testsrc2=s=320x180:r=60:d=10
+        -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=10
+        -i "${_cues}" ${_video} ${_audio} -c:s srt)
+    koyuki_regression_media(short_audio.mkv
+        -f lavfi -i testsrc2=s=320x180:r=25:d=3
+        -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
+    koyuki_regression_media(late_audio.mkv
+        -f lavfi -i testsrc2=s=320x180:r=60:d=6
+        -itsoffset 4 -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
+    koyuki_regression_media(video_only.mkv
+        -f lavfi -i testsrc2=s=320x180:r=25:d=5 -vf setsar=4/3 ${_video})
+    koyuki_regression_media(movtext.mp4
+        -f lavfi -i testsrc2=s=320x180:r=25:d=5
+        -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=5
+        -i "${_cues}" ${_video} -c:a aac -c:s mov_text)
+    get_property(_regression_media GLOBAL PROPERTY KOYUKI_REGRESSION_MEDIA)
+endif()
+add_custom_target(koyuki_regression_media_files DEPENDS ${_regression_media})
+
+add_executable(test_regressions test_regressions.cpp)
+add_dependencies(test_regressions koyuki_regression_media_files)
+target_link_libraries(test_regressions
+    PRIVATE
+        koyuki::engine
+        koyuki::gpu
+        koyuki::subtitles
+        koyuki::sync
+        koyuki::dsp
+        Catch2::Catch2WithMain
+        koyuki_warnings
+)
+target_compile_definitions(test_regressions
+    PRIVATE
+        KOYUKI_REGRESSION_MEDIA_DIR="${KOYUKI_REGRESSION_MEDIA_DIR}"
+)
+koyuki_copy_runtime_dlls(test_regressions)
+catch_discover_tests(test_regressions)
+
 if(TARGET koyuki::shared)
     add_executable(test_c_api test_c_api.cpp)
     target_link_libraries(test_c_api
@@ -107,9 +175,11 @@ if(TARGET koyuki::shared)
             Catch2::Catch2WithMain
             koyuki_warnings
     )
+    add_dependencies(test_c_api koyuki_regression_media_files)
     target_compile_definitions(test_c_api
         PRIVATE
             KOYUKI_TEST_MEDIA_DIR="${CMAKE_SOURCE_DIR}/tests/media"
+            KOYUKI_REGRESSION_MEDIA_DIR="${KOYUKI_REGRESSION_MEDIA_DIR}"
     )
     if(WIN32)
         add_custom_command(TARGET test_c_api POST_BUILD

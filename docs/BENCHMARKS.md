@@ -8,7 +8,7 @@ PRD target: `>= 2.5x` AVX2 speedup vs Scalar reference, numerical parity `< 1e-5
 
 | Kernel | Scalar Reference | AVX2 | Speedup | Parity vs Scalar |
 |---|---:|---:|---:|---:|
-| `TruePeakLimiter` (Padé soft-clip + NaN/Inf guard) | 245.54 MSamples/s | **3,939.44 MSamples/s** | **16.04x** | `< 1e-5` |
+| `TruePeakLimiter` (transparent below 0.9x ceiling, Padé soft-clip above + NaN/Inf guard) | 346.78 MSamples/s | **2,805.76 MSamples/s** | **8.09x** | `< 1e-5` |
 | `8-Band Parallel Biquad EQ` (Direct-Form II Transposed) | 107.22 MSamples/s | **569.96 MSamples/s** | **5.32x** | `< 1e-5` |
 
 Reproduce:

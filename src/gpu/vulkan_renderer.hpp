@@ -104,7 +104,11 @@ public:
                                                           ShaderMode mode);
 
     [[nodiscard]] bool is_initialized() const noexcept;
+    // Turns false for good once importing a D3D11 texture fails.
     [[nodiscard]] bool d3d11_interop_supported() const noexcept;
+    // Size of the letterboxed picture on screen; subtitle overlays should be rendered at this size.
+    [[nodiscard]] uint32_t video_area_width() const noexcept;
+    [[nodiscard]] uint32_t video_area_height() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;
     [[nodiscard]] uint32_t swapchain_height() const noexcept;
     [[nodiscard]] GpuTelemetry telemetry() const;

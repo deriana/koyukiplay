@@ -47,6 +47,10 @@ struct SharedSurfaceSlot {
     ID3D11Texture2D* texture{nullptr};
     ID3D11Query* copy_done_query{nullptr};
     HANDLE nt_handle{nullptr};
+    UINT width{0};
+    UINT height{0};
+    DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
+    uint64_t generation{0};
 
     void release() noexcept {
         if (copy_done_query != nullptr) {
@@ -72,31 +76,25 @@ struct HwContext::Impl {
 
 #if defined(_WIN32)
     std::array<SharedSurfaceSlot, kSharedSurfaceCount> shared_slots{};
-    UINT shared_w{0};
-    UINT shared_h{0};
-    DXGI_FORMAT shared_fmt{DXGI_FORMAT_UNKNOWN};
-    uint32_t next_slot{0};
-    uint64_t generation{0};
+    uint64_t next_generation{0};
 
     void release_shared_surfaces() noexcept {
         for (auto& slot : shared_slots) {
             slot.release();
         }
-        shared_w = 0;
-        shared_h = 0;
-        shared_fmt = DXGI_FORMAT_UNKNOWN;
     }
 
-    bool ensure_shared_surfaces(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt) noexcept {
+    // Recreates only the slot about to be written. The others may hold frames of the previous
+    // resolution that are still queued for display, and their handles must stay open.
+    [[nodiscard]] bool ensure_shared_surface(
+        SharedSurfaceSlot& slot, ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt) noexcept {
         if (dev == nullptr || w == 0 || h == 0) {
             return false;
         }
-        if (shared_w == w && shared_h == h && shared_fmt == fmt &&
-            shared_slots[0].texture != nullptr) {
+        if (slot.texture != nullptr && slot.width == w && slot.height == h && slot.format == fmt) {
             return true;
         }
-
-        release_shared_surfaces();
+        slot.release();
 
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = w;
@@ -108,44 +106,31 @@ struct HwContext::Impl {
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+        HRESULT hr = dev->CreateTexture2D(&desc, nullptr, &slot.texture);
 
-        D3D11_QUERY_DESC qdesc{};
-        qdesc.Query = D3D11_QUERY_EVENT;
-
-        for (auto& slot : shared_slots) {
-            HRESULT hr = dev->CreateTexture2D(&desc, nullptr, &slot.texture);
-            if (FAILED(hr) || slot.texture == nullptr) {
-                release_shared_surfaces();
-                return false;
-            }
-
+        if (SUCCEEDED(hr)) {
+            D3D11_QUERY_DESC qdesc{};
+            qdesc.Query = D3D11_QUERY_EVENT;
             hr = dev->CreateQuery(&qdesc, &slot.copy_done_query);
-            if (FAILED(hr) || slot.copy_done_query == nullptr) {
-                release_shared_surfaces();
-                return false;
-            }
-
+        }
+        if (SUCCEEDED(hr)) {
             IDXGIResource1* dxgi_res = nullptr;
             hr = slot.texture->QueryInterface(__uuidof(IDXGIResource1),
                                               reinterpret_cast<void**>(&dxgi_res));
-            if (FAILED(hr) || dxgi_res == nullptr) {
-                release_shared_surfaces();
-                return false;
-            }
-
-            hr = dxgi_res->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &slot.nt_handle);
-            dxgi_res->Release();
-            if (FAILED(hr) || slot.nt_handle == nullptr) {
-                release_shared_surfaces();
-                return false;
+            if (SUCCEEDED(hr)) {
+                hr = dxgi_res->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &slot.nt_handle);
+                dxgi_res->Release();
             }
         }
+        if (FAILED(hr)) {
+            slot.release();
+            return false;
+        }
 
-        shared_w = w;
-        shared_h = h;
-        shared_fmt = fmt;
-        next_slot = 0;
-        ++generation;
+        slot.width = w;
+        slot.height = h;
+        slot.format = fmt;
+        slot.generation = ++next_generation;
         return true;
     }
 #endif
@@ -274,16 +259,14 @@ bool HwContext::export_d3d11_frame(const AVFrame* hw_frame,
         d3d11_ctx->lock(d3d11_ctx->lock_ctx);
     }
 
-    const bool ready = impl_->ensure_shared_surfaces(d3d11_ctx->device, w, h, src_desc.Format);
-    if (!ready) {
+    // Bind strictly to the caller's FramePool slot index so no unpresented frame is ever overwritten.
+    SharedSurfaceSlot& slot = impl_->shared_slots[pool_slot_index];
+    if (!impl_->ensure_shared_surface(slot, d3d11_ctx->device, w, h, src_desc.Format)) {
         if (d3d11_ctx->unlock != nullptr) {
             d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
         }
         return false;
     }
-
-    // Bind strictly to the caller's FramePool slot index so no unpresented frame is ever overwritten.
-    SharedSurfaceSlot& slot = impl_->shared_slots[pool_slot_index];
 
     D3D11_BOX src_box{};
     src_box.left = 0;
@@ -323,7 +306,7 @@ bool HwContext::export_d3d11_frame(const AVFrame* hw_frame,
     out_frame.zero_copy = true;
     out_frame.shared_nt_handle = slot.nt_handle;
     out_frame.shared_slot_index = pool_slot_index;
-    out_frame.shared_generation = impl_->generation;
+    out_frame.shared_generation = slot.generation;
     return true;
 #else
     (void)hw_frame;

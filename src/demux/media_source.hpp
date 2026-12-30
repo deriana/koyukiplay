@@ -44,6 +44,7 @@ struct EmbeddedFont {
 
 struct MediaInfo {
     std::string path{};
+    int64_t start_ns{0}; // Earliest timestamp of the selected A/V streams
     int64_t duration_ns{0};
 
     int video_stream_index{-1};

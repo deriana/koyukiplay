@@ -9,17 +9,20 @@ This document summarizes the low-level concurrency invariants, memory layouts, s
    - Polls decoded video frames from the lock-free SPSC video slot queue (`ready_video_slots_`) and evaluates `AvSynchronizer` against `MediaClock::now_ns()`.
    - Zero mutexes on the render path.
 2. **Demuxer Thread (`src/demux/media_source.cpp`):**
-   - Reads packets ahead from disk via FFmpeg `libavformat` into bounded packet queues (`32 MB` video, `8 MB` audio, `4 MB` subtitle).
-   - Owns `seek_epoch` generation increments and emits `Flush` control markers atomically on seek or track switch.
+   - Reads packets ahead from disk via FFmpeg `libavformat` into bounded packet queues (`32 MB` video, `8 MB` audio, `8 MB` subtitle; a full subtitle queue drops its oldest packets instead of blocking).
+   - Owns `seek_epoch` generation increments and emits `Flush` control markers atomically on seek or track switch. Each marker carries the seek target, and both decoders discard everything before it, so seeks are exact rather than keyframe-aligned.
+   - Sends a `Starved` marker when the next audio packet lies behind more video than the queue can hold (audio that starts late, ends early, or has a gap).
 3. **Video Decoder Thread (`src/decode/video_decoder.cpp`, `src/decode/hw_context.cpp`):**
    - Runs zero-copy `D3D11VA` (Windows) or `VA-API` (Linux), with automatic fallback to multi-thread SW decode (`FF_THREAD_FRAME | FF_THREAD_SLICE`) for codecs unsupported in hardware (such as H.264 10-bit `Hi10P`).
    - Borrows pre-allocated `VideoFrame` slots from the lock-free ABA-safe `FramePool<VideoFrame>` and publishes slot indices into `ready_video_slots_`.
 4. **Audio Decoder Thread (`src/decode/audio_decoder.cpp`):**
-   - Decodes audio streams and normalizes arbitrary layouts/formats (including 5.1/7.1 downmix) via `SwrContext` into interleaved `float32` stereo PCM pushed into `SpscRingBuffer<float, 65536>`.
+   - Decodes audio streams and normalizes arbitrary layouts/formats (including 5.1/7.1 downmix) via `SwrContext` into interleaved `float32` stereo PCM pushed into `SpscRingBuffer<float, 65536>`, preceded by an `AudioSegment` whenever the timeline changes (seek, speed change, gap).
 5. **OS Real-Time Audio Callback Thread (`src/audio/wasapi_sink.cpp`, `src/dsp/dsp_chain.cpp`):**
    - Driven by native event-driven **WASAPI** (MMCSS `"Pro Audio"`) on Windows or **PipeWire/ALSA** (`miniaudio` fallback) on Linux.
    - Strictly `noexcept`, **zero heap allocations, zero mutexes, zero blocking syscalls**.
    - Pops PCM from `SpscRingBuffer`, runs `dsp::DspChain` (`NightModeDRC` -> `VoiceClarity` -> `ParametricEQ` -> `TruePeakLimiter`), and advances `MediaClock::advance_samples(frames)`.
+   - Applies each `AudioSegment` exactly when playback reaches its first sample. The clock therefore describes what is audible, not what has been decoded. It is the only thread that writes `MediaClock` during playback.
+   - Files without audio use `sync::WallClock` on the render thread instead. Without a usable device, `SilentAudioSink` drives the callback in real time.
 
 ## 2. Lock-Free Memory Ordering
 
@@ -38,7 +41,7 @@ This document summarizes the low-level concurrency invariants, memory layouts, s
 All image transitions use core Vulkan 1.3 `vkCmdPipelineBarrier2` and dynamic rendering (`vkCmdBeginRendering`):
 
 1. **Plane Upload / Zero-Copy Bind:**
-   - **Zero-Copy Windows Path (`D3D11VA` ↔ Vulkan):** `HwContext` copies decoder slice VRAM→VRAM into a 4-slot shared `ID3D11Texture2D` ring (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`); `VulkanRenderer` imports each NT handle once via `VK_KHR_external_memory_win32` and binds plane 0 (`R8`/`R16`) + plane 1 (`R8G8`/`R16G16`) views directly.
+   - **Zero-Copy Windows Path (`D3D11VA` ↔ Vulkan):** `HwContext` copies decoder slice VRAM→VRAM into one shared `ID3D11Texture2D` per `FramePool` slot (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`); `VulkanRenderer` imports each NT handle once via `VK_KHR_external_memory_win32` and binds plane 0 (`R8`/`R16`) + plane 1 (`R8G8`/`R16G16`) views directly.
    - **SW / Hi10P Path:** Pre-allocated persistently mapped staging ring copies `YUV420P8`, `YUV420P10`, `NV12`, or `P010` planes to device-local images (`TRANSFER_DST_OPTIMAL` -> `SHADER_READ_ONLY_OPTIMAL`).
 2. **Color & HDR Pass (`shaders/yuv_to_rgb.comp`):**
    - Transitions active `RGBA16F` target `SHADER_READ_ONLY_OPTIMAL` -> `GENERAL`, runs `16×16` compute dispatch (BT.601/BT.709/BT.2020 + PQ/HLG ACES tone-mapping), transitions back to `SHADER_READ_ONLY_OPTIMAL`.
@@ -49,7 +52,7 @@ All image transitions use core Vulkan 1.3 `vkCmdPipelineBarrier2` and dynamic re
 4. **Dynamic Rendering Present Pass:**
    - Swapchain image `UNDEFINED` -> `COLOR_ATTACHMENT_OPTIMAL`.
    - Fullscreen triangle (`present.vert` / `present.frag`) with letterbox and optional temporal frame interpolation (`mix(prev, curr, blend_alpha)`).
-   - GPU premultiplied-alpha subtitle overlay (`subtitle_blend.frag`) at native swapchain resolution.
+   - GPU premultiplied-alpha subtitle overlay (`subtitle_blend.frag`), rendered at the size of the letterboxed picture and aligned with it.
    - Dear ImGui Telemetry HUD draw data (`ImGui_ImplVulkan_RenderDrawData`).
    - Swapchain image `COLOR_ATTACHMENT_OPTIMAL` -> `PRESENT_SRC_KHR`.
 
@@ -57,3 +60,5 @@ All image transitions use core Vulkan 1.3 `vkCmdPipelineBarrier2` and dynamic re
 
 - `koyukiplay.dll` / `libkoyukiplay.so` exports strictly `koyuki_*` C99 symbols (`-fvisibility=hidden` on Linux, explicit `__declspec(dllexport)` on Windows).
 - Every C-ABI entry point validates null pointers and traps C++ exceptions so exceptions never unwind across FFI boundaries (e.g. Rust `nahiwatch`).
+- Calls on one engine are serialized by a mutex, so hosts may use several threads.
+- `koyuki_engine_poll_video_frame` returns decoded planes in CPU memory and `koyuki_engine_render_subtitles` a premultiplied RGBA8 image. If a host does not poll for 250 ms, an internal thread drops pictures on schedule so audio keeps playing.

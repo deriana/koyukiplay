@@ -44,6 +44,9 @@ struct alignas(32) ParallelBiquad8State {
     }
 };
 
+// Fraction of the limiter ceiling below which soft_limit() leaves samples untouched.
+inline constexpr float kSoftLimitKneeRatio = 0.9f;
+
 // Scalar reference kernels (mandatory baseline for numerical verification — PRD §10.4).
 void apply_gain_scalar(float* samples, size_t count, float gain) noexcept;
 void soft_limit_scalar(float* samples, size_t count, float drive, float ceiling) noexcept;

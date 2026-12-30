@@ -102,6 +102,8 @@ core::Result<void> AudioDecoder::rebuild_resampler() {
     }
 
     swr_ctx_ = std::move(swr);
+    effective_speed_ =
+        static_cast<double>(target_sample_rate_) / static_cast<double>(effective_out_rate);
     return core::Result<void>::ok();
 }
 
@@ -155,7 +157,9 @@ core::Result<DecodeStatus> AudioDecoder::receive_pcm(std::vector<float>& out_int
         return demux::ffmpeg_error(ret, "avcodec_receive_frame failed for audio");
     }
 
-    out_pts_ns = demux::pts_to_ns(raw_frame_->best_effort_timestamp, time_base_);
+    out_pts_ns = raw_frame_->best_effort_timestamp == AV_NOPTS_VALUE
+                     ? demux::kNoPtsNs
+                     : demux::pts_to_ns(raw_frame_->best_effort_timestamp, time_base_);
 
     const int max_out_frames = swr_get_out_samples(swr_ctx_.get(), raw_frame_->nb_samples);
     if (max_out_frames <= 0) {

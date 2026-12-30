@@ -45,6 +45,8 @@ public:
     // Smooth sub-callback clock for VSync frame pacing (interpolates up to 25 ms between audio
     // hardware callbacks without altering exact sample-accurate now_ns()).
     [[nodiscard]] int64_t interpolated_now_ns() const noexcept;
+    // Media time of the next sample to hand to the device (now_ns() without latency compensation).
+    [[nodiscard]] int64_t submitted_ns() const noexcept;
     [[nodiscard]] int64_t base_pts_ns() const noexcept;
     [[nodiscard]] uint64_t samples_played() const noexcept;
     [[nodiscard]] double speed() const noexcept;

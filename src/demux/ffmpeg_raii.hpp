@@ -3,6 +3,7 @@
 #include "core/result.hpp"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -18,6 +19,7 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
@@ -106,6 +108,9 @@ using SwsContextPtr = std::unique_ptr<SwsContext, SwsContextDeleter>;
     }
     return core::Error{code, message, static_cast<int32_t>(errnum)};
 }
+
+// Marks a missing timestamp or "no limit" where 0 would be a valid media time.
+inline constexpr int64_t kNoPtsNs = std::numeric_limits<int64_t>::min();
 
 [[nodiscard]] inline int64_t pts_to_ns(int64_t pts, AVRational time_base) noexcept {
     if (pts == AV_NOPTS_VALUE || time_base.den <= 0 || time_base.num <= 0) {

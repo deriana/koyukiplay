@@ -218,6 +218,9 @@ int           koyuki_engine_set_audio_track(KoyukiEngine* engine, int32_t track_
 int           koyuki_engine_set_sub_track(KoyukiEngine* engine, int32_t track_index);
 void          koyuki_engine_set_night_mode(KoyukiEngine* engine, uint8_t enabled);
 void          koyuki_engine_set_shader_mode(KoyukiEngine* engine, KoyukiShaderMode mode);
+int           koyuki_engine_poll_video_frame(KoyukiEngine* engine, KoyukiVideoFrame* out_frame);
+int           koyuki_engine_render_subtitles(KoyukiEngine* engine, uint32_t width, uint32_t height,
+                                             KoyukiSubtitleImage* out_image);
 void          koyuki_engine_get_stats(const KoyukiEngine* engine, KoyukiStats* out_stats);
 ```
 

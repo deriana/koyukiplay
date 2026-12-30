@@ -40,6 +40,10 @@ public:
         return interpolation_enabled_.load(std::memory_order_acquire);
     }
 
+    // How long before its own timestamp a frame must be presented. While interpolating, the blend
+    // runs from the previous frame and reaches the current one exactly at its timestamp.
+    [[nodiscard]] int64_t presentation_lead_ns() const noexcept;
+
     [[nodiscard]] bool has_pulldown_mismatch() const noexcept;
     [[nodiscard]] double frame_jitter_ms() const noexcept {
         return jitter_ms_.load(std::memory_order_acquire);

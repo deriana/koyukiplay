@@ -32,6 +32,10 @@ public:
 
     void flush() noexcept;
 
+    // Media seconds covered by one second of output PCM. Differs slightly from the requested
+    // speed because the resampler needs an integer output rate.
+    [[nodiscard]] double effective_speed() const noexcept { return effective_speed_; }
+
     [[nodiscard]] bool is_open() const noexcept { return codec_ctx_ != nullptr; }
     [[nodiscard]] int target_sample_rate() const noexcept { return target_sample_rate_; }
     [[nodiscard]] int target_channels() const noexcept { return target_channels_; }
@@ -47,6 +51,7 @@ private:
     int target_sample_rate_{48000};
     int target_channels_{2};
     double speed_{1.0};
+    double effective_speed_{1.0};
 };
 
 } // namespace koyuki::decode

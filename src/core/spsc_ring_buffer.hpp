@@ -96,6 +96,15 @@ public:
         return count;
     }
 
+    // Consumer-only. Drops up to `count` elements without copying; returns how many were dropped.
+    size_t discard(size_t count) noexcept {
+        const size_t r = read_pos_.load(std::memory_order_relaxed);
+        const size_t w = write_pos_.load(std::memory_order_acquire);
+        const size_t dropped = std::min(count, w - r);
+        read_pos_.store(r + dropped, std::memory_order_release);
+        return dropped;
+    }
+
     [[nodiscard]] bool try_push(const T& item) noexcept {
         return push(std::span<const T>(&item, 1)) == 1;
     }

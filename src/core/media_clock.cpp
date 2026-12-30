@@ -118,6 +118,10 @@ int64_t MediaClock::interpolated_now_ns() const noexcept {
     return base_now + static_cast<int64_t>(static_cast<double>(clamped_wall) * spd);
 }
 
+int64_t MediaClock::submitted_ns() const noexcept {
+    return current_pts_ns_.load(std::memory_order_acquire);
+}
+
 int64_t MediaClock::base_pts_ns() const noexcept {
     return base_pts_ns_.load(std::memory_order_acquire);
 }

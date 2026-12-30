@@ -100,6 +100,7 @@ add_library(koyuki_sync STATIC
     src/sync/av_synchronizer.cpp
     src/sync/frame_pacer.hpp
     src/sync/frame_pacer.cpp
+    src/sync/wall_clock.hpp
 )
 add_library(koyuki::sync ALIAS koyuki_sync)
 target_link_libraries(koyuki_sync
@@ -122,6 +123,7 @@ add_library(koyuki_audio STATIC
     src/audio/wasapi_sink.hpp
     src/audio/wasapi_sink.cpp
     src/audio/null_audio_sink.hpp
+    src/audio/silent_audio_sink.hpp
 )
 add_library(koyuki::audio ALIAS koyuki_audio)
 target_include_directories(koyuki_audio
@@ -167,6 +169,8 @@ find_package(Libass REQUIRED)
 add_library(koyuki_subtitles STATIC
     src/subtitles/ass_renderer.hpp
     src/subtitles/ass_renderer.cpp
+    src/subtitles/text_subtitle.hpp
+    src/subtitles/text_subtitle.cpp
 )
 add_library(koyuki::subtitles ALIAS koyuki_subtitles)
 target_link_libraries(koyuki_subtitles

@@ -14,11 +14,14 @@
 #include "subtitles/ass_renderer.hpp"
 #include "sync/av_synchronizer.hpp"
 #include "sync/frame_pacer.hpp"
+#include "sync/wall_clock.hpp"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <thread>
 
@@ -71,6 +74,7 @@ public:
     static constexpr size_t kVideoPoolSize = 12;
     static constexpr size_t kVideoQueueSlots = 16;
     static constexpr size_t kAudioRingSamples = 65536; // 32768 stereo frames (~682 ms @ 48 kHz)
+    static constexpr size_t kAudioSegments = 64;
 
     explicit PlaybackEngine(std::unique_ptr<audio::IAudioSink> audio_sink = nullptr);
     ~PlaybackEngine() noexcept;
@@ -92,6 +96,10 @@ public:
     void seek_ns(int64_t target_ns) noexcept;
     void seek_relative_ns(int64_t delta_ns) noexcept;
     void set_speed(double speed) noexcept;
+    // Makes the decoder deliver CPU-backed frames when the renderer cannot import GPU textures.
+    void disable_zero_copy() noexcept {
+        zero_copy_allowed_.store(false, std::memory_order_relaxed);
+    }
 
     // MKV chapter navigation (PgUp / PgDn)
     bool next_chapter() noexcept;
@@ -144,9 +152,54 @@ private:
                                           void* user_data) noexcept;
     void handle_audio_callback(float* out, size_t frame_count, uint32_t channels) noexcept;
 
+    static constexpr uint64_t kNoEpoch = std::numeric_limits<uint64_t>::max();
+
+    // Marks where the media timeline of `audio_ring_` changes (seek, speed change, or gap). The
+    // decoder thread publishes a segment before its samples; the audio callback applies it exactly
+    // when playback reaches `start_sample`, so the clock always describes what is being heard.
+    struct AudioSegment {
+        size_t start_sample{0}; // Cumulative ring position
+        uint64_t epoch{kNoEpoch};
+        int64_t pts_ns{demux::kNoPtsNs};    // Media time of the first sample, if it matters
+        int64_t anchor_ns{demux::kNoPtsNs}; // Set on the first segment after open/seek
+        double speed{1.0};
+    };
+
+    // Audio-decoder-thread bookkeeping for the samples it has written since the last seek.
+    struct AudioTimeline {
+        uint64_t epoch{0};
+        int64_t target_ns{0};
+        int64_t expected_pts_ns{0};
+        double speed{1.0};
+        bool primed{false};
+        bool resync{false};
+    };
+
     void demux_thread_main();
+    void handle_pending_seek();
+    // Queues one media packet. Returns false once the queue is aborted.
+    [[nodiscard]] bool queue_media_packet(demux::BoundedPacketQueue& queue,
+                                          demux::AVPacketPtr pkt,
+                                          bool& starvation_reported);
     void video_decode_thread_main();
     void audio_decode_thread_main();
+    void prime_audio_timeline(AudioTimeline& timeline, int64_t pts_ns);
+    void publish_audio(AudioTimeline& timeline, std::span<const float> pcm, int64_t pts_ns);
+    [[nodiscard]] bool publish_segment(const AudioTimeline& timeline,
+                                       int64_t pts_ns,
+                                       int64_t anchor_ns);
+    void apply_audio_segment(const AudioSegment& segment, uint64_t active_epoch) noexcept;
+    size_t render_audio(float* out, size_t frame_count, size_t channels, bool paused) noexcept;
+
+    [[nodiscard]] core::Result<void> open_audio_output(const audio::AudioSpec& spec);
+
+    [[nodiscard]] bool seek_pending() const noexcept;
+    // Current media time, or the seek target while the clock has not restarted yet.
+    [[nodiscard]] int64_t playback_time_ns() const noexcept;
+    // playback_time_ns() limited to the file, for display and relative seeks.
+    [[nodiscard]] int64_t position_ns() const noexcept;
+    // Presentation clock. Returns false until it has started for the current seek epoch.
+    [[nodiscard]] bool master_clock_ns(int64_t& out_ns) const noexcept;
 
     void drain_video_slots() noexcept;
     void reload_subtitle_track_on_render_thread(int32_t track_index) noexcept;
@@ -163,10 +216,12 @@ private:
     core::MediaClock clock_{};
     std::unique_ptr<audio::IAudioSink> audio_sink_{};
     bool custom_audio_sink_{false};
+    bool fallback_audio_sink_{false};
 
     demux::BoundedPacketQueue video_pkt_queue_{128, 32U * 1024U * 1024U};
     demux::BoundedPacketQueue audio_pkt_queue_{256, 8U * 1024U * 1024U};
-    demux::BoundedPacketQueue subtitle_pkt_queue_{256, 4U * 1024U * 1024U};
+    // Large enough for dense typesetting read ahead between two render ticks.
+    demux::BoundedPacketQueue subtitle_pkt_queue_{16384, 8U * 1024U * 1024U};
 
     core::FramePool<decode::VideoFrame> video_pool_{kVideoPoolSize};
     std::array<core::FramePool<decode::VideoFrame>::Handle, kVideoQueueSlots> video_slots_{};
@@ -175,21 +230,33 @@ private:
     core::FramePool<decode::VideoFrame>::Handle pending_video_frame_{};
 
     core::SpscRingBuffer<float, kAudioRingSamples> audio_ring_{};
+    core::SpscRingBuffer<AudioSegment, kAudioSegments> audio_segments_{};
+    size_t audio_samples_written_{0}; // Audio decoder thread only
+
+    // Audio callback thread only.
+    AudioSegment current_segment_{};
+    AudioSegment next_segment_{};
+    bool has_next_segment_{false};
+    size_t audio_samples_read_{0};
+    int64_t audio_wait_until_ns_{demux::kNoPtsNs};
 
     std::atomic<bool> open_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> seek_requested_{false};
+    std::atomic<bool> seek_in_flight_{false};
     std::atomic<int64_t> pending_seek_ns_{0};
+    std::atomic<int64_t> seek_target_ns_{0};
     std::atomic<uint64_t> seek_epoch_{0};
     std::atomic<double> target_speed_{1.0};
-    std::atomic<bool> audio_clock_primed_{false};
-    std::atomic<bool> audio_flush_requested_{false};
+    std::atomic<uint64_t> audio_clock_epoch_{kNoEpoch}; // Epoch `clock_` currently describes
+    std::atomic<bool> audio_starved_{false};
     std::atomic<bool> demux_eof_{false};
     std::atomic<bool> video_eof_{false};
     std::atomic<bool> audio_eof_{false};
     std::atomic<bool> hw_decode_active_{false};
     std::atomic<bool> zero_copy_active_{false};
+    std::atomic<bool> zero_copy_allowed_{true};
     std::atomic<decode::PixelFormat> last_pixel_format_{decode::PixelFormat::YUV420P8};
     std::atomic<decode::ColorSpace> last_color_space_{decode::ColorSpace::BT709};
     std::atomic<decode::ColorTransfer> last_color_transfer_{decode::ColorTransfer::SDR};
@@ -202,11 +269,12 @@ private:
     int audio_out_channels_{2};
     bool subtitles_enabled_{true};
 
-    // Fallback monotonic anchor for video-only files with no audio stream.
     bool has_audio_{false};
     bool has_video_{false};
-    int64_t video_only_base_pts_ns_{0};
-    int64_t video_only_anchor_ns_{0};
+
+    // Main/render thread only.
+    uint64_t presented_epoch_{kNoEpoch};
+    sync::WallClock wall_clock_{}; // Master clock for files without an audio stream
 
     std::thread demux_thread_{};
     std::thread video_thread_{};

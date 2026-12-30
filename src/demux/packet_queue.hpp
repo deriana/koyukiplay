@@ -2,6 +2,9 @@
 
 #include "demux/ffmpeg_raii.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -16,12 +19,21 @@ enum class PacketKind : uint8_t {
     Media = 0,
     Flush = 1,
     EndOfStream = 2,
+    Starved = 3, // Demuxer cannot reach more packets for this stream until others are consumed
+};
+
+enum class PushResult : uint8_t {
+    Pushed = 0,
+    TimedOut = 1,
+    Cancelled = 2,
+    Aborted = 3,
 };
 
 struct QueuedPacket {
     AVPacketPtr packet{};
     uint64_t seek_epoch{0};
     PacketKind kind{PacketKind::Media};
+    int64_t target_ns{kNoPtsNs}; // Flush only: media time playback resumes from
 };
 
 // Bounded thread-safe packet queue connecting Demuxer Thread -> Decoder Threads.
@@ -62,6 +74,71 @@ public:
         lock.unlock();
         not_empty_cv_.notify_one();
         return true;
+    }
+
+    // Like push(), but gives up after `timeout` or once `cancel` is set (see wake_producer()).
+    // `item` is moved from only when the result is Pushed.
+    [[nodiscard]] PushResult push_for(QueuedPacket& item,
+                                      std::chrono::milliseconds timeout,
+                                      const std::atomic<bool>& cancel) {
+        const size_t item_bytes = packet_bytes(item);
+        std::unique_lock lock(mutex_);
+        const auto has_space = [&]() {
+            return queue_.size() < max_packets_ &&
+                   (total_bytes_ + item_bytes <= max_bytes_ || queue_.empty());
+        };
+        not_full_cv_.wait_for(lock, timeout, [&]() {
+            return aborted_ || cancel.load(std::memory_order_acquire) || has_space();
+        });
+
+        if (aborted_) {
+            return PushResult::Aborted;
+        }
+        if (cancel.load(std::memory_order_acquire)) {
+            return PushResult::Cancelled;
+        }
+        if (!has_space()) {
+            return PushResult::TimedOut;
+        }
+
+        total_bytes_ += item_bytes;
+        queue_.push_back(std::move(item));
+        lock.unlock();
+        not_empty_cv_.notify_one();
+        return PushResult::Pushed;
+    }
+
+    // Never blocks: when full, the oldest media packets make room. For sparse streams whose
+    // consumer may never run, so they cannot stall the demuxer and starve audio and video.
+    void push_drop_oldest(QueuedPacket item) {
+        const size_t item_bytes = packet_bytes(item);
+        {
+            std::scoped_lock lock(mutex_);
+            if (aborted_) {
+                return;
+            }
+            while (queue_.size() >= max_packets_ || total_bytes_ + item_bytes > max_bytes_) {
+                const auto oldest =
+                    std::find_if(queue_.begin(), queue_.end(), [](const QueuedPacket& q) {
+                        return q.kind == PacketKind::Media;
+                    });
+                if (oldest == queue_.end()) {
+                    break;
+                }
+                total_bytes_ -= std::min(total_bytes_, packet_bytes(*oldest));
+                queue_.erase(oldest);
+            }
+            total_bytes_ += item_bytes;
+            queue_.push_back(std::move(item));
+        }
+        not_empty_cv_.notify_one();
+    }
+
+    // Makes a blocked push_for() re-check its cancel flag. The lock closes the window between the
+    // producer testing the flag and going to sleep.
+    void wake_producer() {
+        { std::scoped_lock lock(mutex_); }
+        not_full_cv_.notify_all();
     }
 
     // Blocks if empty until an item is available or queue is aborted.
@@ -110,13 +187,13 @@ public:
     }
 
     // Clears queued packets and pushes a control Flush marker atomically.
-    void flush_and_push_marker(uint64_t seek_epoch) {
+    void flush_and_push_marker(uint64_t seek_epoch, int64_t target_ns) {
         {
             std::scoped_lock lock(mutex_);
             queue_.clear();
             total_bytes_ = 0;
             if (!aborted_) {
-                queue_.push_back(QueuedPacket{nullptr, seek_epoch, PacketKind::Flush});
+                queue_.push_back(QueuedPacket{nullptr, seek_epoch, PacketKind::Flush, target_ns});
             }
         }
         not_full_cv_.notify_all();

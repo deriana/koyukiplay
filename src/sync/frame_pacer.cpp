@@ -88,6 +88,15 @@ float FramePacer::compute_blend_alpha(int64_t media_clock_ns) noexcept {
     return alpha;
 }
 
+int64_t FramePacer::presentation_lead_ns() const noexcept {
+    if (!is_interpolation_enabled()) {
+        return 0;
+    }
+    const auto interval_ns =
+        static_cast<int64_t>(1e9 / content_fps_.load(std::memory_order_acquire));
+    return interval_ns <= kMaxInterpIntervalNs ? interval_ns : 0;
+}
+
 bool FramePacer::has_pulldown_mismatch() const noexcept {
     const double hz = display_hz_.load(std::memory_order_acquire);
     const double fps = content_fps_.load(std::memory_order_acquire);

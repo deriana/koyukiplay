@@ -73,19 +73,29 @@ void apply_gain_scalar(float* samples, size_t count, float gain) noexcept {
 }
 
 void soft_limit_scalar(float* samples, size_t count, float drive, float ceiling) noexcept {
-    // Padé [3/2] rational tanh approximation: x*(27 + x^2) / (27 + 9*x^2) on [-3, 3].
-    // Smoothly saturates peaks into [-ceiling, +ceiling] and sanitizes NaN/Inf to 0.
+    // Transparent up to the knee; above it the excess goes through the Padé [3/2] tanh
+    // x*(27 + x^2) / (27 + 9*x^2), whose unit slope at 0 keeps the curve smooth at the knee.
+    // Peaks saturate into [-ceiling, +ceiling] and NaN/Inf become 0.
     const float ceil_clamped = std::clamp(ceiling, 0.01f, 1.0f);
+    const float knee = ceil_clamped * kSoftLimitKneeRatio;
+    const float range = ceil_clamped - knee;
+    const float inv_range = 1.0f / range;
     for (size_t i = 0; i < count; ++i) {
         const float raw = samples[i];
         if (!std::isfinite(raw)) {
             samples[i] = 0.0f;
             continue;
         }
-        const float x = std::clamp(raw * drive, -3.0f, 3.0f);
+        const float driven = raw * drive;
+        const float mag = std::abs(driven);
+        if (mag <= knee) {
+            samples[i] = driven;
+            continue;
+        }
+        const float x = std::min((mag - knee) * inv_range, 3.0f);
         const float x2 = x * x;
         const float shaped = (x * (27.0f + x2)) / (27.0f + 9.0f * x2);
-        samples[i] = std::clamp(shaped * ceil_clamped, -ceil_clamped, ceil_clamped);
+        samples[i] = std::copysign(std::min(knee + range * shaped, ceil_clamped), driven);
     }
 }
 

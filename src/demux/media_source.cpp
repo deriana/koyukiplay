@@ -184,6 +184,15 @@ core::Result<MediaInfo> MediaSource::open(std::string_view utf8_path) {
         }
     }
 
+    int64_t start_ns = kNoPtsNs;
+    for (const int idx : {info.video_stream_index, info.audio_stream_index}) {
+        if (idx >= 0 && ctx->streams[idx]->start_time != AV_NOPTS_VALUE) {
+            const int64_t ns = pts_to_ns(ctx->streams[idx]->start_time, ctx->streams[idx]->time_base);
+            start_ns = start_ns == kNoPtsNs ? ns : std::min(start_ns, ns);
+        }
+    }
+    info.start_ns = start_ns == kNoPtsNs ? 0 : start_ns;
+
     // Parse MKV/MP4 chapters sorted by start_ns.
     info.chapters.reserve(ctx->nb_chapters);
     for (unsigned i = 0; i < ctx->nb_chapters; ++i) {

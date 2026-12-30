@@ -86,6 +86,7 @@ struct VideoFrame {
     ColorSpace color_space{ColorSpace::BT709};
     ColorTransfer color_transfer{ColorTransfer::SDR};
     ColorRange color_range{ColorRange::Limited};
+    float sample_aspect{1.0f}; // Width of one pixel divided by its height
 
     bool hw_decoded{false};
     bool zero_copy{false};

@@ -5,6 +5,18 @@
 
 #include <SDL3/SDL.h>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <shellapi.h>
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
 #endif
@@ -20,6 +32,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -47,14 +60,47 @@ using SdlWindowPtr = std::unique_ptr<SDL_Window, SdlWindowDeleter>;
 
 constexpr int64_t kNsPerSec = 1'000'000'000LL;
 
+// Command line arguments in UTF-8. On Windows argv has already been converted to the ANSI code
+// page, which turns every character outside it into '?'.
+[[nodiscard]] std::vector<std::string> utf8_arguments(int argc, char** argv) {
+    std::vector<std::string> args;
+#if defined(_WIN32)
+    int wide_argc = 0;
+    if (wchar_t** wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+        wide_argv != nullptr) {
+        for (int i = 1; i < wide_argc; ++i) {
+            const int size =
+                WideCharToMultiByte(CP_UTF8, 0, wide_argv[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string arg(static_cast<size_t>(std::max(size, 1)), '\0');
+            (void)WideCharToMultiByte(
+                CP_UTF8, 0, wide_argv[i], -1, arg.data(), size, nullptr, nullptr);
+            arg.pop_back(); // The terminator is part of `size`.
+            args.push_back(std::move(arg));
+        }
+        LocalFree(static_cast<HLOCAL>(wide_argv));
+        return args;
+    }
+#endif
+    for (int i = 1; i < argc; ++i) {
+        args.emplace_back(argv[i]);
+    }
+    return args;
+}
+
+[[nodiscard]] std::string utf8_filename(const std::string& utf8_path) {
+    const std::filesystem::path path(
+        std::u8string(reinterpret_cast<const char8_t*>(utf8_path.data()), utf8_path.size()));
+    const std::u8string name = path.filename().u8string();
+    return {reinterpret_cast<const char*>(name.data()), name.size()};
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool force_sw = false;
     std::string media_path;
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+    for (const std::string& arg : utf8_arguments(argc, argv)) {
         if (arg == "--sw") {
             force_sw = true;
         } else if (media_path.empty()) {
@@ -67,7 +113,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const std::string filename = std::filesystem::path(media_path).filename().string();
+    const std::string filename = utf8_filename(media_path);
 
     SdlContext sdl;
     if (!sdl.ok) {
@@ -134,7 +180,12 @@ int main(int argc, char** argv) {
 
     const auto& info = open_res.value();
     if (info.width > 0 && info.height > 0) {
-        SDL_SetWindowSize(window.get(), std::min(info.width, 1280), std::min(info.height, 720));
+        const double scale = std::min({1.0,
+                                       1280.0 / static_cast<double>(info.width),
+                                       720.0 / static_cast<double>(info.height)});
+        SDL_SetWindowSize(window.get(),
+                          std::max(static_cast<int>(info.width * scale + 0.5), 1),
+                          std::max(static_cast<int>(info.height * scale + 0.5), 1));
     }
 
     // Detect actual monitor refresh rate for Display-Aware 23.976 fps Frame Pacer.
@@ -149,6 +200,8 @@ int main(int argc, char** argv) {
     // the decoder never overwrites a D3D11 shared surface or staging plane while GPU reads it.
     std::array<koyuki::core::FramePool<koyuki::decode::VideoFrame>::Handle, 3> in_flight_frames_{};
     size_t in_flight_idx = 0;
+    // Newest picture that could not be shown because the window is minimized.
+    koyuki::core::FramePool<koyuki::decode::VideoFrame>::Handle held_frame{};
     bool fullscreen = false;
     bool running = true;
 
@@ -215,9 +268,27 @@ int main(int argc, char** argv) {
                                     .count();
         engine.on_display_tick(tick_ns);
 
+        if (engine.is_eof()) {
+            running = false;
+        }
+
         auto frame = engine.poll_video_frame();
-        const uint32_t sub_w = renderer.swapchain_width() > 0 ? renderer.swapchain_width() : 1280u;
-        const uint32_t sub_h = renderer.swapchain_height() > 0 ? renderer.swapchain_height() : 720u;
+        if ((SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) != 0) {
+            // There is no vsync to wait for, so this loop would otherwise use a whole CPU core.
+            if (frame) {
+                held_frame = std::move(frame);
+            }
+            SDL_Delay(10);
+            continue;
+        }
+        if (!frame) {
+            frame = std::move(held_frame);
+        }
+        held_frame.reset();
+
+        const uint32_t sub_w = renderer.video_area_width() > 0 ? renderer.video_area_width() : 1280u;
+        const uint32_t sub_h =
+            renderer.video_area_height() > 0 ? renderer.video_area_height() : 720u;
         const auto* subtitle_overlay = engine.update_subtitles(sub_w, sub_h);
         const float blend_alpha = engine.compute_blend_alpha();
         const auto st = engine.stats();
@@ -236,6 +307,12 @@ int main(int argc, char** argv) {
         if (render_res.is_err()) {
             koyuki::core::Logger::error("gpu.vk", render_res.error().message);
         }
+        if (!renderer.d3d11_interop_supported()) {
+            engine.disable_zero_copy();
+        }
+        if (render_res.is_err() || renderer.swapchain_width() == 0) {
+            SDL_Delay(10); // Nothing was presented, so nothing waited for vsync.
+        }
 
         // Retain the submitted frame for 3 vsync ticks (> kFramesInFlight=2) before releasing
         // its FramePool / D3D11 shared surface slot back to the video decoder thread.
@@ -253,7 +330,7 @@ int main(int argc, char** argv) {
 
         if (now_ms - last_title_ms >= 250) {
             last_title_ms = now_ms;
-            char title[256]{};
+            char title[1024]{}; // Longest NTFS name (765 bytes in UTF-8) plus the statistics
             std::snprintf(title,
                           sizeof(title),
                           "KoyukiPlay — %s %s| %s | %.2fx | drift %+.1f ms | GPU %.2f ms",
@@ -265,12 +342,9 @@ int main(int argc, char** argv) {
                           gpu_tel.yuv_pass_ms);
             SDL_SetWindowTitle(window.get(), title);
         }
-
-        if (engine.is_eof()) {
-            running = false;
-        }
     }
 
+    held_frame.reset();
     for (auto& h : in_flight_frames_) {
         h.reset();
     }

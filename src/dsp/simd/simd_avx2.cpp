@@ -43,12 +43,15 @@ void apply_gain_avx2(float* samples, size_t count, float gain) noexcept {
 
 void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) noexcept {
     const float ceil_clamped = std::clamp(ceiling, 0.01f, 1.0f);
+    const float knee = ceil_clamped * kSoftLimitKneeRatio;
+    const float range = ceil_clamped - knee;
 
     const __m256 v_drive = _mm256_set1_ps(drive);
     const __m256 v_ceil = _mm256_set1_ps(ceil_clamped);
-    const __m256 v_neg_ceil = _mm256_set1_ps(-ceil_clamped);
+    const __m256 v_knee = _mm256_set1_ps(knee);
+    const __m256 v_range = _mm256_set1_ps(range);
+    const __m256 v_inv_range = _mm256_set1_ps(1.0f / range);
     const __m256 v_pos3 = _mm256_set1_ps(3.0f);
-    const __m256 v_neg3 = _mm256_set1_ps(-3.0f);
     const __m256 v_27 = _mm256_set1_ps(27.0f);
     const __m256 v_9 = _mm256_set1_ps(9.0f);
     const __m256 v_inf = _mm256_set1_ps(std::numeric_limits<float>::infinity());
@@ -64,15 +67,19 @@ void soft_limit_avx2(float* samples, size_t count, float drive, float ceiling) n
         const __m256 safe_raw = _mm256_and_ps(raw, finite_mask);
 
         const __m256 driven = _mm256_mul_ps(safe_raw, v_drive);
-        const __m256 x = _mm256_max_ps(v_neg3, _mm256_min_ps(v_pos3, driven));
+        const __m256 mag = _mm256_and_ps(driven, v_abs_mask);
+        const __m256 over_knee = _mm256_cmp_ps(mag, v_knee, _CMP_GT_OQ);
+        const __m256 x = _mm256_min_ps(
+            v_pos3, _mm256_mul_ps(_mm256_sub_ps(mag, v_knee), v_inv_range));
         const __m256 x2 = _mm256_mul_ps(x, x);
 
         const __m256 num = _mm256_mul_ps(x, _mm256_add_ps(v_27, x2));
         const __m256 den = _mm256_fmadd_ps(v_9, x2, v_27);
-        const __m256 shaped = _mm256_mul_ps(_mm256_div_ps(num, den), v_ceil);
-        const __m256 out = _mm256_max_ps(v_neg_ceil, _mm256_min_ps(v_ceil, shaped));
+        const __m256 limited_mag = _mm256_min_ps(
+            v_ceil, _mm256_fmadd_ps(v_range, _mm256_div_ps(num, den), v_knee));
+        const __m256 limited = _mm256_or_ps(limited_mag, _mm256_andnot_ps(v_abs_mask, driven));
 
-        _mm256_storeu_ps(samples + i, out);
+        _mm256_storeu_ps(samples + i, _mm256_blendv_ps(driven, limited, over_knee));
     }
 
     if (i < count) {

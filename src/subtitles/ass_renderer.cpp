@@ -1,6 +1,7 @@
 #include "subtitles/ass_renderer.hpp"
 
 #include "core/logger.hpp"
+#include "subtitles/text_subtitle.hpp"
 
 extern "C" {
 #include <ass/ass.h>
@@ -53,26 +54,31 @@ void ass_message_callback(int level, const char* fmt, va_list args, void* /*data
     core::Logger::warn("sub.libass", buf);
 }
 
-[[nodiscard]] std::string make_default_ass_header(int play_res_x, int play_res_y) {
-    char header[512]{};
-    std::snprintf(header,
-                  sizeof(header),
-                  "[Script Info]\n"
-                  "ScriptType: v4.00+\n"
-                  "PlayResX: %d\n"
-                  "PlayResY: %d\n"
-                  "ScaledBorderAndShadow: yes\n\n"
-                  "[V4+ Styles]\n"
-                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
-                  "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
-                  "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-                  "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101014,&H80000000,"
-                  "0,0,0,0,100,100,0,0,1,2.5,1.2,2,40,40,36,1\n\n"
-                  "[Events]\n"
-                  "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-                  play_res_x > 0 ? play_res_x : 1920,
-                  play_res_y > 0 ? play_res_y : 1080);
-    return std::string(header);
+// Default style for plain-text tracks. PlayResY is fixed so the text covers the same share of the
+// picture for every video resolution; PlayResX follows the video aspect to avoid stretching.
+[[nodiscard]] std::string make_default_ass_header(int video_width, int video_height) {
+    constexpr int64_t kPlayResY = 1080;
+    const int64_t play_res_x = (video_width > 0 && video_height > 0)
+                                   ? std::max<int64_t>(1, kPlayResY * video_width / video_height)
+                                   : 1920;
+
+    std::string header = "[Script Info]\n"
+                         "ScriptType: v4.00+\n"
+                         "PlayResX: ";
+    header += std::to_string(play_res_x);
+    header += "\nPlayResY: ";
+    header += std::to_string(kPlayResY);
+    header +=
+        "\nScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101014,&H80000000,"
+        "0,0,0,0,100,100,0,0,1,2.5,1.2,2,40,40,36,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    return header;
 }
 
 // Blends one libass glyph/bitmap layer onto premultiplied RGBA8 target buffer.
@@ -144,6 +150,8 @@ struct AssRenderer::Impl {
     uint32_t frame_w{0};
     uint32_t frame_h{0};
     uint32_t srt_read_order{0};
+    // Region of the caller's overlay that still holds pixels. It survives track changes so the
+    // next render() erases what the previous track drew.
     DirtyRect prev_dirty{};
     bool had_content{false};
 };
@@ -234,8 +242,6 @@ core::Result<void> AssRenderer::open_track(std::span<const uint8_t> codec_privat
     impl_->track = std::move(track);
     impl_->is_ass_track = is_ass;
     impl_->srt_read_order = 0;
-    impl_->had_content = false;
-    impl_->prev_dirty = DirtyRect{};
     return core::Result<void>::ok();
 }
 
@@ -244,8 +250,6 @@ void AssRenderer::clear_track() noexcept {
         return;
     }
     impl_->track.reset();
-    impl_->had_content = false;
-    impl_->prev_dirty = DirtyRect{};
 }
 
 void AssRenderer::flush_events() noexcept {
@@ -284,26 +288,14 @@ void AssRenderer::process_packet(std::span<const uint8_t> payload,
     }
 
     // Convert plain SRT/UTF-8 subtitle packet into a Matroska-style ASS chunk.
-    std::string escaped;
-    escaped.reserve(payload.size() + 64);
-    escaped += std::to_string(impl_->srt_read_order++);
-    escaped += ",0,Default,,0,0,0,,";
-
-    for (size_t i = 0; i < payload.size(); ++i) {
-        const char ch = static_cast<char>(payload[i]);
-        if (ch == '\r') {
-            continue;
-        }
-        if (ch == '\n') {
-            escaped += "\\N";
-        } else if (ch != '\0') {
-            escaped.push_back(ch);
-        }
-    }
+    std::string chunk = std::to_string(impl_->srt_read_order++);
+    chunk += ",0,Default,,0,0,0,,";
+    chunk += plain_text_to_ass(
+        std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()));
 
     ass_process_chunk(impl_->track.get(),
-                      escaped.data(),
-                      static_cast<int>(escaped.size()),
+                      chunk.data(),
+                      static_cast<int>(chunk.size()),
                       pts_ms,
                       dur_ms);
 }

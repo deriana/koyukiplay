@@ -5,6 +5,7 @@
 #include "app/playlist.hpp"
 #include "gpu/vulkan_renderer.hpp"
 
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,8 @@ struct Settings {
     bool muted{false};
     bool night_mode{false};
     bool voice_clarity{false};
+    bool equalizer{false};
+    std::array<float, dsp::ParametricEqNode::kBandCount> equalizer_gains_db{};
 
     gpu::ShaderMode upscaler{gpu::ShaderMode::Off};
     bool smooth_motion{false};
@@ -25,6 +28,10 @@ struct Settings {
     bool show_remaining_time{false};
     RepeatMode repeat{RepeatMode::Off};
     bool shuffle{false};
+    bool play_next_file{true};
+    bool resume_playback{true};
+    bool remember_files{true};
+    bool load_subtitles{true}; // Files next to the video with the same name
 
     // Size of the window while not maximized or fullscreen; 0 until it has been closed once.
     int window_width{0};

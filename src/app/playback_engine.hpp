@@ -10,6 +10,7 @@
 #include "decode/video_decoder.hpp"
 #include "demux/media_source.hpp"
 #include "demux/packet_queue.hpp"
+#include "demux/subtitle_file.hpp"
 #include "dsp/dsp_chain.hpp"
 #include "subtitles/ass_renderer.hpp"
 #include "sync/av_synchronizer.hpp"
@@ -24,6 +25,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace koyuki::app {
 
@@ -36,6 +38,8 @@ struct PlaybackOptions {
 struct PlaybackStats {
     int64_t position_ns{0};
     int64_t duration_ns{0};
+    int64_t audio_delay_ns{0};
+    int64_t subtitle_delay_ns{0};
     double av_drift_ms{0.0};
     double speed{1.0};
     double volume{1.0};
@@ -113,6 +117,21 @@ public:
     [[nodiscard]] core::Result<void> set_subtitle_track(int32_t track_index);
     void cycle_subtitle_track();
 
+    // Adds the lines of a subtitle file as one more track for the current media file and returns
+    // the index of that track. Main thread only.
+    [[nodiscard]] core::Result<int32_t> add_subtitle_file(std::string_view utf8_path);
+    // The tracks of the media file, followed by the added ones. Main thread only.
+    [[nodiscard]] const std::vector<demux::SubtitleTrackInfo>& subtitle_tracks() const noexcept {
+        return subtitle_tracks_;
+    }
+
+    static constexpr int64_t kMaxDelayNs = 2'000'000'000LL;
+    // Plays sound or shows subtitles later (positive) or earlier (negative) than the file says.
+    // Limited to kMaxDelayNs each way, and back to zero when another file is opened. Main thread
+    // only.
+    void set_audio_delay_ns(int64_t delay_ns) noexcept;
+    void set_subtitle_delay_ns(int64_t delay_ns) noexcept;
+
     static constexpr double kMaxVolume = 1.25;
     // 0 is silent, 1 plays the file as it is, kMaxVolume is the loudest. Equal steps sound equally
     // large. Kept when another file is opened.
@@ -181,6 +200,7 @@ private:
     struct AudioTimeline {
         uint64_t epoch{0};
         int64_t target_ns{0};
+        int64_t delay_ns{0}; // Added to every timestamp
         int64_t expected_pts_ns{0};
         double speed{1.0};
         bool primed{false};
@@ -216,6 +236,8 @@ private:
     void apply_volume() noexcept;
     void drain_video_slots() noexcept;
     void reload_subtitle_track_on_render_thread(int32_t track_index) noexcept;
+    // The file behind a track from add_subtitle_file(), or null for a track of the media file.
+    [[nodiscard]] const demux::SubtitleFile* added_subtitles(int32_t track_index) const noexcept;
 
     demux::MediaSource media_source_{};
     decode::HwContext hw_ctx_{};
@@ -231,8 +253,9 @@ private:
     bool custom_audio_sink_{false};
     bool fallback_audio_sink_{false};
 
-    demux::BoundedPacketQueue video_pkt_queue_{128, 32U * 1024U * 1024U};
-    demux::BoundedPacketQueue audio_pkt_queue_{256, 8U * 1024U * 1024U};
+    // Packet counts leave room for the largest audio delay, also with codecs of tiny packets.
+    demux::BoundedPacketQueue video_pkt_queue_{256, 32U * 1024U * 1024U};
+    demux::BoundedPacketQueue audio_pkt_queue_{4096, 8U * 1024U * 1024U};
     // Large enough for dense typesetting read ahead between two render ticks.
     demux::BoundedPacketQueue subtitle_pkt_queue_{16384, 8U * 1024U * 1024U};
 
@@ -283,6 +306,10 @@ private:
     int audio_out_rate_{48000};
     int audio_out_channels_{2};
     bool subtitles_enabled_{true};
+    std::atomic<int64_t> audio_delay_ns_{0};
+    std::atomic<int64_t> subtitle_delay_ns_{0};
+    std::vector<demux::SubtitleTrackInfo> subtitle_tracks_{};
+    std::vector<demux::SubtitleFile> added_subtitles_{};
 
     bool has_audio_{false};
     bool has_video_{false};

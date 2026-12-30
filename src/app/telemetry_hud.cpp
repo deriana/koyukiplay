@@ -34,6 +34,7 @@ void row(const char* label, const char* format, ...) {
 
 void TelemetryHud::draw(std::string_view filename,
                         const demux::MediaInfo& media_info,
+                        const std::vector<demux::SubtitleTrackInfo>& subtitle_tracks,
                         const PlaybackStats& st,
                         const gpu::GpuTelemetry& gpu,
                         double render_fps,
@@ -140,9 +141,8 @@ void TelemetryHud::draw(std::string_view filename,
                 track.codec.c_str());
         }
         if (st.active_subtitle_track >= 0 &&
-            static_cast<size_t>(st.active_subtitle_track) < media_info.subtitle_tracks.size()) {
-            const auto& track =
-                media_info.subtitle_tracks[static_cast<size_t>(st.active_subtitle_track)];
+            static_cast<size_t>(st.active_subtitle_track) < subtitle_tracks.size()) {
+            const auto& track = subtitle_tracks[static_cast<size_t>(st.active_subtitle_track)];
             row("Subtitle",
                 "%d / %d, %s, %s",
                 st.active_subtitle_track + 1,

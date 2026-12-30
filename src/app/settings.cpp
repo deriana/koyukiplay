@@ -17,6 +17,12 @@ template <typename S, typename F> void for_each_setting(S& s, F&& f) {
     f("muted", s.muted, false, true);
     f("night_mode", s.night_mode, false, true);
     f("voice_clarity", s.voice_clarity, false, true);
+    f("equalizer", s.equalizer, false, true);
+    static constexpr std::array<std::string_view, dsp::ParametricEqNode::kBandCount> kBands = {
+        "eq_31", "eq_62", "eq_125", "eq_250", "eq_500", "eq_1k", "eq_2k", "eq_4k", "eq_8k", "eq_16k"};
+    for (size_t i = 0; i < kBands.size(); ++i) {
+        f(kBands[i], s.equalizer_gains_db[i], -12.0f, 12.0f);
+    }
     f("upscaler", s.upscaler, gpu::ShaderMode::Off, gpu::ShaderMode::AnimeUpscale);
     f("smooth_motion", s.smooth_motion, false, true);
     f("hardware_decoding", s.hardware_decoding, false, true);
@@ -24,6 +30,10 @@ template <typename S, typename F> void for_each_setting(S& s, F&& f) {
     f("show_remaining_time", s.show_remaining_time, false, true);
     f("repeat", s.repeat, RepeatMode::Off, RepeatMode::One);
     f("shuffle", s.shuffle, false, true);
+    f("play_next_file", s.play_next_file, false, true);
+    f("resume_playback", s.resume_playback, false, true);
+    f("remember_files", s.remember_files, false, true);
+    f("load_subtitles", s.load_subtitles, false, true);
     f("window_width", s.window_width, 0, 16384);
     f("window_height", s.window_height, 0, 16384);
     f("window_maximized", s.window_maximized, false, true);

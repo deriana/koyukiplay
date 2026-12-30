@@ -362,7 +362,7 @@ void PlayerApp::run_command(const Action& action) {
                     break;
                 }
                 const auto& track =
-                    session_.media_info().subtitle_tracks[static_cast<size_t>(number)];
+                    engine.subtitle_tracks()[static_cast<size_t>(number)];
                 show_track("Subtitle", static_cast<int32_t>(number), track.title, track.language);
             }
             break;

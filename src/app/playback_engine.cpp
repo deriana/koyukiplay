@@ -93,6 +93,10 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
     video_is_still_ = has_video_ && (media_source_.video_stream()->disposition &
                                      AV_DISPOSITION_ATTACHED_PIC) != 0;
     subtitles_enabled_ = options.enable_subtitles;
+    subtitle_tracks_ = info.subtitle_tracks;
+    added_subtitles_.clear();
+    audio_delay_ns_.store(0, std::memory_order_release);
+    subtitle_delay_ns_.store(0, std::memory_order_release);
 
     if (has_video_) {
         decode::HwContext* hw_ptr = nullptr;
@@ -258,6 +262,8 @@ void PlaybackEngine::close() noexcept {
     hw_ctx_.shutdown();
     audio_decoder_.close();
     media_source_.close();
+    subtitle_tracks_.clear();
+    added_subtitles_.clear();
 
     hw_decode_active_.store(false, std::memory_order_release);
     zero_copy_active_.store(false, std::memory_order_release);
@@ -446,7 +452,8 @@ core::Result<void> PlaybackEngine::set_subtitle_track(int32_t track_index) {
     if (!open_.load(std::memory_order_acquire)) {
         return core::Error{core::ErrorCode::NotInitialized, "PlaybackEngine is not open"};
     }
-    auto sel_res = media_source_.select_subtitle_track(track_index);
+    const bool added = added_subtitles(track_index) != nullptr;
+    auto sel_res = media_source_.select_subtitle_track(added ? -1 : track_index);
     if (sel_res.is_err()) {
         return sel_res.error();
     }
@@ -456,14 +463,59 @@ core::Result<void> PlaybackEngine::set_subtitle_track(int32_t track_index) {
     subtitle_pkt_queue_.flush();
 
     // The demuxer has already read past the current position; re-demux so active lines appear.
-    if (track_index >= 0) {
+    if (track_index >= 0 && !added) {
         seek_ns(position_ns());
     }
     return core::Result<void>::ok();
 }
 
+const demux::SubtitleFile* PlaybackEngine::added_subtitles(int32_t track_index) const noexcept {
+    const auto embedded = static_cast<int64_t>(media_source_.info().subtitle_tracks.size());
+    const int64_t index = track_index - embedded;
+    return index >= 0 && index < static_cast<int64_t>(added_subtitles_.size())
+               ? &added_subtitles_[static_cast<size_t>(index)]
+               : nullptr;
+}
+
+core::Result<int32_t> PlaybackEngine::add_subtitle_file(std::string_view utf8_path) {
+    if (!open_.load(std::memory_order_acquire)) {
+        return core::Error{core::ErrorCode::NotInitialized, "PlaybackEngine is not open"};
+    }
+    auto file = demux::read_subtitle_file(utf8_path);
+    if (file.is_err()) {
+        return file.error();
+    }
+    if (!ass_renderer_.is_initialized()) {
+        if (auto res = ass_renderer_.initialize(); res.is_err()) {
+            return res.error();
+        }
+    }
+
+    demux::SubtitleTrackInfo track{};
+    const size_t name = utf8_path.find_last_of("/\\");
+    track.title = utf8_path.substr(name == std::string_view::npos ? 0 : name + 1);
+    track.codec = file.value().codec;
+    track.is_ass = file.value().is_ass;
+    track.is_text = true;
+    subtitle_tracks_.push_back(std::move(track));
+    added_subtitles_.push_back(std::move(file).value());
+    return static_cast<int32_t>(subtitle_tracks_.size()) - 1;
+}
+
+void PlaybackEngine::set_audio_delay_ns(int64_t delay_ns) noexcept {
+    delay_ns = std::clamp(delay_ns, -kMaxDelayNs, kMaxDelayNs);
+    if (audio_delay_ns_.exchange(delay_ns, std::memory_order_acq_rel) != delay_ns) {
+        seek_ns(position_ns()); // What is buffered was timed with the old delay.
+    }
+}
+
+void PlaybackEngine::set_subtitle_delay_ns(int64_t delay_ns) noexcept {
+    delay_ns = std::clamp(delay_ns, -kMaxDelayNs, kMaxDelayNs);
+    subtitle_delay_ns_.store(delay_ns, std::memory_order_release);
+}
+
 void PlaybackEngine::cycle_subtitle_track() {
-    const auto count = static_cast<int32_t>(media_source_.info().subtitle_tracks.size());
+    const auto count = static_cast<int32_t>(subtitle_tracks_.size());
     if (count <= 0) {
         return;
     }
@@ -570,6 +622,19 @@ void PlaybackEngine::reload_subtitle_track_on_render_thread(int32_t track_index)
     if (!ass_renderer_.is_initialized()) {
         return;
     }
+    if (const demux::SubtitleFile* file = added_subtitles(track_index); file != nullptr) {
+        const std::span<const uint8_t> header(
+            reinterpret_cast<const uint8_t*>(file->header.data()), file->header.size());
+        (void)ass_renderer_.open_track(
+            header, file->is_ass, media_source_.info().width, media_source_.info().height);
+        for (const demux::SubtitleEvent& event : file->events) {
+            ass_renderer_.process_packet(
+                {reinterpret_cast<const uint8_t*>(event.payload.data()), event.payload.size()},
+                event.start_ns,
+                event.duration_ns);
+        }
+        return;
+    }
     if (track_index < 0 ||
         static_cast<size_t>(track_index) >= media_source_.info().subtitle_tracks.size()) {
         ass_renderer_.clear_track();
@@ -613,8 +678,15 @@ const sub::SubtitleOverlay* PlaybackEngine::update_subtitles(uint32_t display_w,
     const bool is_mov_text = sub_stream != nullptr && sub_stream->codecpar != nullptr &&
                              sub_stream->codecpar->codec_id == AV_CODEC_ID_MOV_TEXT;
 
+    // An added file is complete from the start, so nothing from the demuxer may touch it.
+    const bool added =
+        added_subtitles(active_subtitle_track_.load(std::memory_order_acquire)) != nullptr;
+
     // Drain any demuxed subtitle packets non-blockingly on the render thread.
     while (auto item_opt = subtitle_pkt_queue_.try_pop()) {
+        if (added) {
+            continue;
+        }
         demux::QueuedPacket item = std::move(*item_opt);
         if (item.kind == demux::PacketKind::Flush) {
             ass_renderer_.flush_events();
@@ -637,7 +709,8 @@ const sub::SubtitleOverlay* PlaybackEngine::update_subtitles(uint32_t display_w,
         }
     }
 
-    (void)ass_renderer_.render(playback_time_ns(), display_w, display_h, subtitle_overlay_);
+    const int64_t delay_ns = subtitle_delay_ns_.load(std::memory_order_acquire);
+    (void)ass_renderer_.render(playback_time_ns() - delay_ns, display_w, display_h, subtitle_overlay_);
     return subtitle_overlay_.has_content ? &subtitle_overlay_ : nullptr;
 }
 
@@ -661,6 +734,8 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     PlaybackStats s{};
     s.position_ns = position_ns();
     s.duration_ns = media_source_.info().duration_ns;
+    s.audio_delay_ns = audio_delay_ns_.load(std::memory_order_acquire);
+    s.subtitle_delay_ns = subtitle_delay_ns_.load(std::memory_order_acquire);
     s.av_drift_ms = sync_.last_drift_ms();
     s.speed = target_speed_.load(std::memory_order_acquire);
     s.volume = volume();
@@ -678,7 +753,7 @@ PlaybackStats PlaybackEngine::stats() const noexcept {
     s.active_audio_track = active_audio_track_.load(std::memory_order_acquire);
     s.audio_track_count = static_cast<int32_t>(media_source_.info().audio_tracks.size());
     s.active_subtitle_track = active_subtitle_track_.load(std::memory_order_acquire);
-    s.subtitle_track_count = static_cast<int32_t>(media_source_.info().subtitle_tracks.size());
+    s.subtitle_track_count = static_cast<int32_t>(subtitle_tracks_.size());
     s.chapter_count = static_cast<int32_t>(media_source_.info().chapters.size());
     s.active_chapter = media_source_.chapter_index_at(s.position_ns);
     s.audio_backend = audio_sink_ ? audio_sink_->backend_name() : std::string_view{"None"};
@@ -848,7 +923,11 @@ void PlaybackEngine::handle_pending_seek() {
     seek_requested_.store(false, std::memory_order_release);
     const int64_t target_ns = pending_seek_ns_.load(std::memory_order_acquire);
 
-    if (auto res = media_source_.seek_ns(target_ns); res.is_err()) {
+    // Delayed sound and subtitles for the target lie further back in the file.
+    const int64_t reach_back = std::max({int64_t{0},
+                                         audio_delay_ns_.load(std::memory_order_acquire),
+                                         subtitle_delay_ns_.load(std::memory_order_acquire)});
+    if (auto res = media_source_.seek_ns(target_ns - reach_back); res.is_err()) {
         core::Logger::warn("demux", res.error().message);
     } else {
         const uint64_t epoch = media_source_.seek_epoch();
@@ -1133,6 +1212,8 @@ void PlaybackEngine::publish_audio(AudioTimeline& timeline,
     }
     if (pts_ns == demux::kNoPtsNs) {
         pts_ns = timeline.primed ? timeline.expected_pts_ns : timeline.target_ns;
+    } else {
+        pts_ns += timeline.delay_ns;
     }
     const int64_t end_ns = pts_ns + frames_to_media_ns(frames, speed, audio_out_rate_);
 
@@ -1149,7 +1230,8 @@ void PlaybackEngine::publish_audio(AudioTimeline& timeline,
         // A timestamp past the end of the file is damage, not a gap worth waiting out.
         const auto& info = media_source_.info();
         const bool plausible =
-            info.duration_ns <= 0 || pts_ns <= info.start_ns + info.duration_ns;
+            info.duration_ns <= 0 ||
+            pts_ns <= info.start_ns + info.duration_ns + std::max<int64_t>(0, timeline.delay_ns);
         const bool gap = plausible && pts_ns - timeline.expected_pts_ns > kAudioGapNs;
         if (gap || timeline.resync || speed != timeline.speed) {
             timeline.speed = speed;
@@ -1204,6 +1286,7 @@ void PlaybackEngine::audio_decode_thread_main() {
             timeline = AudioTimeline{};
             timeline.epoch = item.seek_epoch;
             timeline.target_ns = item.target_ns;
+            timeline.delay_ns = audio_delay_ns_.load(std::memory_order_acquire);
             audio_starved_.store(false, std::memory_order_release);
             audio_eof_.store(false, std::memory_order_release);
             continue;

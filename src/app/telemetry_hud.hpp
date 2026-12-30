@@ -4,6 +4,7 @@
 #include "gpu/vulkan_renderer.hpp"
 
 #include <string_view>
+#include <vector>
 
 namespace koyuki::app {
 
@@ -17,6 +18,7 @@ public:
     // Call between ImGui::NewFrame() and ImGui::Render().
     void draw(std::string_view filename,
               const demux::MediaInfo& media_info,
+              const std::vector<demux::SubtitleTrackInfo>& subtitle_tracks,
               const PlaybackStats& playback_stats,
               const gpu::GpuTelemetry& gpu_telemetry,
               double render_fps,

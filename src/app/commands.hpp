@@ -33,13 +33,23 @@ enum class Command : uint8_t {
     NextAudioTrack,
     ToggleNightMode,
     ToggleVoiceClarity,
+    ToggleEqualizer,
+    AudioDelayUp,
+    AudioDelayDown,
     ToggleFullscreen,
     NextUpscaler,
     ToggleInterpolation,
     FitWindow,
     NextSubtitleTrack,
+    OpenSubtitle,
+    SubtitleDelayUp,
+    SubtitleDelayDown,
+    TogglePlaylist,
+    ToggleRepeat,
+    ToggleShuffle,
     ToggleStatistics,
     ToggleAlwaysShowControls,
+    ShowSound,
     ShowKeys,
     ShowAbout,
     Quit,
@@ -54,7 +64,17 @@ enum class Command : uint8_t {
     SetAudioTrack,    // number: track index
     SetSubtitleTrack, // number: track index, -1 for off
     SetUpscaler,      // number: gpu::ShaderMode
+    SetAudioDelay,    // number: ns
+    SetSubtitleDelay, // number: ns
+    SetRepeat,        // number: RepeatMode
     ToggleRemainingTime,
+    AddFiles,         // Picks files for the end of the playlist
+    PlayItem,         // number: index in the playlist
+    RemoveItem,       // number: index in the playlist
+    OpenPath,         // text: path
+    ClearHistory,
+    RegisterFileTypes,
+    UnregisterFileTypes,
     ApplySettings,    // The settings were edited in place
 };
 

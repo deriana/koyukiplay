@@ -126,7 +126,7 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         actions.push_back({Command::ToggleFullscreen});
     }
 
-    const auto& tracks = view.session.media_info().subtitle_tracks;
+    const auto& tracks = view.session.engine().subtitle_tracks();
     const bool subtitles_on = view.has_media() && view.stats.active_subtitle_track >= 0;
     place(px(kButton));
     if (icon_button("##subtitles",

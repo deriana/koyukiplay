@@ -238,6 +238,7 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
     ui_.draw(view, actions_);
     hud_.draw(session_.filename(),
               session_.media_info(),
+              session_.engine().subtitle_tracks(),
               stats,
               renderer_.telemetry(),
               render_fps_,

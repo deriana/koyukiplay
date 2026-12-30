@@ -184,7 +184,7 @@ void PlayerUi::draw_audio_track_menu(const UiView& view, ActionList& actions) {
 
 void PlayerUi::draw_subtitle_menu(const UiView& view, ActionList& actions) {
     const bool media = view.has_media();
-    const auto& tracks = view.session.media_info().subtitle_tracks;
+    const auto& tracks = view.session.engine().subtitle_tracks();
     if (ImGui::MenuItem("Off", nullptr, media && view.stats.active_subtitle_track < 0, media)) {
         actions.push_back({Command::SetSubtitleTrack, -1.0});
     }

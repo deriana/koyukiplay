@@ -31,6 +31,7 @@ if(MSVC)
     target_compile_options(koyuki_warnings INTERFACE
         $<$<COMPILE_LANGUAGE:CXX>:/W4>
         $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+        $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
         $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${KOYUKI_WARNINGS_AS_ERRORS}>>:/WX>
     )
@@ -186,6 +187,8 @@ add_library(koyuki_engine STATIC
     src/demux/packet_queue.hpp
     src/demux/media_source.hpp
     src/demux/media_source.cpp
+    src/demux/subtitle_file.hpp
+    src/demux/subtitle_file.cpp
     src/decode/video_frame.hpp
     src/decode/hw_context.hpp
     src/decode/hw_context.cpp
@@ -358,6 +361,10 @@ if(KOYUKI_BUILD_APP)
         src/app/media_files.cpp
         src/app/playlist.hpp
         src/app/playlist.cpp
+        src/app/history.hpp
+        src/app/history.cpp
+        src/app/file_types.hpp
+        src/app/file_types.cpp
         src/app/file_dialog.hpp
         src/app/file_dialog.cpp
         src/app/image_writer.hpp

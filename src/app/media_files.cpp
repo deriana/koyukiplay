@@ -34,7 +34,9 @@ namespace {
     return false;
 }
 
-[[nodiscard]] std::vector<std::string> media_files_in(const std::filesystem::path& folder) {
+template <typename Wanted>
+[[nodiscard]] std::vector<std::string> files_in(const std::filesystem::path& folder,
+                                                Wanted&& wanted) {
     std::vector<std::string> files;
     std::error_code error;
     std::filesystem::directory_iterator it(
@@ -42,12 +44,16 @@ namespace {
     for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
         std::string path = path_to_utf8(it->path());
         std::error_code ignored;
-        if (is_media_file(path) && it->is_regular_file(ignored)) {
+        if (wanted(path) && it->is_regular_file(ignored)) {
             files.push_back(std::move(path));
         }
     }
     std::sort(files.begin(), files.end(), natural_less);
     return files;
+}
+
+[[nodiscard]] std::filesystem::path folder_of(const std::filesystem::path& file) {
+    return file.has_parent_path() ? file.parent_path() : ".";
 }
 
 } // namespace
@@ -116,8 +122,7 @@ bool is_same_series(std::string_view a, std::string_view b) noexcept {
 
 std::vector<std::string> media_files_beside(const std::string& utf8_path) {
     const std::filesystem::path path = path_from_utf8(utf8_path);
-    const std::filesystem::path folder = path.has_parent_path() ? path.parent_path() : ".";
-    std::vector<std::string> files = media_files_in(folder);
+    std::vector<std::string> files = files_in(folder_of(path), is_media_file);
 
     const std::filesystem::path name = path.filename();
     const auto self = std::find_if(files.begin(), files.end(), [&name](const std::string& file) {
@@ -132,12 +137,27 @@ std::vector<std::string> media_files_beside(const std::string& utf8_path) {
     return files;
 }
 
+std::vector<std::string> subtitles_beside(const std::string& utf8_path) {
+    const std::filesystem::path path = path_from_utf8(utf8_path);
+    const std::string stem = path_to_utf8(path.stem()) + ".";
+    return files_in(folder_of(path), [&stem](const std::string& candidate) {
+        if (!is_subtitle_file(candidate)) {
+            return false;
+        }
+        const std::string name = utf8_filename(candidate);
+        return name.size() > stem.size() &&
+               std::equal(stem.begin(), stem.end(), name.begin(), [](char a, char b) {
+                   return lower(a) == lower(b);
+               });
+    });
+}
+
 std::vector<std::string> expand_folders(const std::vector<std::string>& utf8_paths) {
     std::vector<std::string> files;
     for (const std::string& path : utf8_paths) {
         std::error_code ignored;
         if (std::filesystem::is_directory(path_from_utf8(path), ignored)) {
-            std::vector<std::string> inside = media_files_in(path_from_utf8(path));
+            std::vector<std::string> inside = files_in(path_from_utf8(path), is_media_file);
             files.insert(files.end(),
                          std::make_move_iterator(inside.begin()),
                          std::make_move_iterator(inside.end()));

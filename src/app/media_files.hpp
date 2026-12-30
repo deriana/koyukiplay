@@ -26,6 +26,10 @@ inline constexpr const char* kSubtitleExtensions = "srt;ass;ssa;vtt";
 // The media files next to `utf8_path` and the file itself, sorted by name.
 [[nodiscard]] std::vector<std::string> media_files_beside(const std::string& utf8_path);
 
+// Subtitle files in the same folder that carry the name of the video, with or without a language
+// behind it: "Show 01.srt", "Show 01.en.ass".
+[[nodiscard]] std::vector<std::string> subtitles_beside(const std::string& utf8_path);
+
 // Replaces every folder with the media files in it and drops files that are neither media nor the
 // only entry.
 [[nodiscard]] std::vector<std::string> expand_folders(const std::vector<std::string>& utf8_paths);

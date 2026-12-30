@@ -15,7 +15,9 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -471,4 +473,153 @@ TEST_CASE("Volume and mute scale what is heard and survive opening a file", "[en
     player.engine.seek_ns(5 * kNsPerSec);
     REQUIRE(player.wait_for_picture(5 * kNsPerSec - 20 * kNsPerMs) >= 0);
     REQUIRE(level() == Catch::Approx(0.125).margin(0.01));
+}
+
+TEST_CASE("Sound can be moved against the picture in both directions", "[engine][delay]") {
+    REQUIRE_MEDIA("sync.mkv"); // 60 pictures per second, which fills the video queue fastest
+    Player player("sync.mkv");
+    // How far behind the clock the sound is that comes out, or NaN while there is none.
+    const auto lag = [&](int blocks) {
+        double result = std::nan("");
+        for (int i = 0; i < blocks; ++i) {
+            const double heard = static_cast<double>(player.play_block().back()) * kRampSeconds;
+            (void)player.engine.poll_video_frame();
+            if (heard > 0.0) {
+                result = player.position() - heard;
+            }
+        }
+        return result;
+    };
+    REQUIRE(lag(100) == Catch::Approx(0.0).margin(0.03));
+    for (const int64_t delay_ms : {500, -500, 2000, -2000, 0}) {
+        player.engine.seek_ns(4 * kNsPerSec);
+        player.engine.set_audio_delay_ns(delay_ms * kNsPerMs);
+        INFO("delay in ms: " << delay_ms);
+        REQUIRE(player.position() == Catch::Approx(4.0).margin(0.001));
+        const int64_t picture = player.wait_for_picture(0);
+        REQUIRE(std::abs(picture - 4 * kNsPerSec) <= 20 * kNsPerMs);
+        REQUIRE(lag(100) == Catch::Approx(static_cast<double>(delay_ms) / 1000.0).margin(0.03));
+        REQUIRE(player.position() == Catch::Approx(5.0).margin(0.1));
+    }
+    player.engine.set_audio_delay_ns(100 * kNsPerSec);
+    REQUIRE(player.engine.stats().audio_delay_ns == PlaybackEngine::kMaxDelayNs);
+}
+
+TEST_CASE("Delayed sound at the end of the file still plays", "[engine][delay]") {
+    REQUIRE_MEDIA("short_audio.mkv"); // 3 s of video, 2 s of audio
+    Player player("short_audio.mkv");
+    player.engine.set_audio_delay_ns(1500 * kNsPerMs);
+    double last_heard = 0.0;
+    for (int i = 0; i < 600 && !player.engine.is_eof(); ++i) {
+        const float sample = player.play_block().back();
+        (void)player.engine.poll_video_frame();
+        last_heard = std::max(last_heard, static_cast<double>(sample) * kRampSeconds);
+    }
+    REQUIRE(player.engine.is_eof());
+    REQUIRE(last_heard == Catch::Approx(2.0).margin(0.05));
+}
+
+namespace {
+
+// Rows of the picture with subtitles in them, looked at in the upper and lower half.
+struct SubtitleRows {
+    size_t top{0};
+    size_t bottom{0};
+};
+
+SubtitleRows subtitle_rows(Player& player) {
+    const koyuki::sub::SubtitleOverlay* overlay = player.engine.update_subtitles(320, 180);
+    if (overlay == nullptr) {
+        return {};
+    }
+    return {visible_pixels(*overlay, 0, 90), visible_pixels(*overlay, 90, 90)};
+}
+
+} // namespace
+
+TEST_CASE("Subtitle files of every kind become extra tracks", "[engine][subtitles]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / "koyuki_subtitle_files";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const auto write = [&folder](const char8_t* name, std::string_view text) {
+        const std::filesystem::path path = folder / name;
+        std::ofstream(path, std::ios::binary) << text;
+        const std::u8string utf8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+    };
+
+    const std::string srt = write(u8"雪.srt",
+                                  "1\r\n00:00:04,000 --> 00:00:06,000\r\n{\\an8}Hello\r\n\r\n"
+                                  "2\r\n00:00:07,000 --> 00:00:08,000\r\nBottom\r\n");
+    const std::string vtt =
+        write(u8"a.vtt", "WEBVTT\n\n00:00:04.000 --> 00:00:06.000\nBottom <b>line</b>\n");
+    const std::string ass = write(
+        u8"a.ass",
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Top,Arial,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,"
+        "0,8,5,5,5,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, "
+        "MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:04.00,0:00:06.00,Top,,0,0,0,,Styled\n");
+    const std::string text = write(u8"a.txt", "This is no subtitle file.\n");
+
+    Player player("sync.mkv");
+    PlaybackEngine& engine = player.engine;
+    REQUIRE(engine.subtitle_tracks().size() == 1);
+    REQUIRE(engine.add_subtitle_file(text).is_err());
+    REQUIRE(engine.add_subtitle_file(media("sync.mkv")).is_err());
+    REQUIRE(engine.add_subtitle_file("missing.srt").is_err());
+    for (const std::string& path : {srt, vtt, ass}) {
+        REQUIRE(engine.add_subtitle_file(path).is_ok());
+    }
+    REQUIRE(engine.stats().subtitle_track_count == 4);
+    REQUIRE(engine.subtitle_tracks()[1].title == reinterpret_cast<const char*>(u8"雪.srt"));
+
+    const auto show = [&](int32_t track, double seconds) {
+        REQUIRE(engine.set_subtitle_track(track).is_ok());
+        engine.seek_ns(static_cast<int64_t>(seconds * 1e9));
+        REQUIRE(player.wait_for_picture(0) >= 0);
+        return subtitle_rows(player);
+    };
+    REQUIRE((show(1, 5.0).top > 0 && show(1, 5.0).bottom == 0));
+    REQUIRE((show(1, 6.5).top == 0 && show(1, 6.5).bottom == 0));
+    REQUIRE((show(1, 7.5).top == 0 && show(1, 7.5).bottom > 0));
+    REQUIRE((show(2, 5.0).top == 0 && show(2, 5.0).bottom > 0));
+    REQUIRE((show(3, 5.0).top > 0 && show(3, 5.0).bottom == 0));
+
+    // Later, earlier, and back to the track inside the media file
+    engine.set_subtitle_delay_ns(-1500 * kNsPerMs);
+    REQUIRE(show(3, 3.0).top > 0);
+    engine.set_subtitle_delay_ns(1500 * kNsPerMs);
+    REQUIRE(show(3, 5.0).top == 0);
+    REQUIRE(show(3, 7.0).top > 0);
+    REQUIRE(show(0, 7.0).top == 0);
+    // The first line inside the file ends at 2 s. Reaching it now takes a longer way back.
+    REQUIRE(show(0, 3.0).bottom > 0);
+    engine.set_subtitle_delay_ns(0);
+    REQUIRE(show(0, 1.5).bottom > 0);
+    REQUIRE(show(-1, 1.5).bottom == 0);
+
+    // Another file starts without the added tracks.
+    PlaybackOptions options{};
+    options.enable_hw_decode = false;
+    REQUIRE(engine.open(media("sync.mkv"), options).is_ok());
+    REQUIRE(engine.subtitle_tracks().size() == 1);
+    std::filesystem::remove_all(folder);
+}
+
+TEST_CASE("Text in an old encoding is converted", "[subtitles]") {
+    using koyuki::demux::is_valid_utf8;
+    using koyuki::demux::windows_1252_to_utf8;
+    REQUIRE(is_valid_utf8("plain"));
+    REQUIRE(is_valid_utf8(reinterpret_cast<const char*>(u8"é雪🐇")));
+    for (const char* bad : {"\xe9t\xe9", "\xc0\xaf", "\xed\xa0\x80", "\xf5\x80\x80\x80", "\xe9\x9b"}) {
+        REQUIRE_FALSE(is_valid_utf8(bad));
+    }
+    REQUIRE(windows_1252_to_utf8("\xe9t\xe9 \x93" "a\x94 \x80") ==
+            reinterpret_cast<const char*>(u8"été “a” €"));
 }

@@ -19,7 +19,8 @@ public:
               const demux::MediaInfo& media_info,
               const PlaybackStats& playback_stats,
               const gpu::GpuTelemetry& gpu_telemetry,
-              double render_fps) const;
+              double render_fps,
+              double ui_ms) const;
 
 private:
     bool visible_{false};

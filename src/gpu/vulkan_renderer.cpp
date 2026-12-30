@@ -321,9 +321,6 @@ struct VulkanRenderer::Impl {
     uint64_t uploaded_sub_generation{0};
     bool has_subtitle_content{false};
 
-    // ImGui descriptor pool
-    VkDescriptorPool imgui_pool{VK_NULL_HANDLE};
-
     // Video plane textures (CPU upload path) + double-buffered RGBA16F compute targets (curr/prev)
     std::array<AllocatedImage, 3> plane_images{};
     AllocatedImage dummy_plane{}; // 1x1 fallback bound to unused plane 2 in NV12/P010 mode
@@ -2112,60 +2109,37 @@ core::Result<void> VulkanRenderer::init_imgui(SDL_Window* window) {
         return core::Result<void>::ok();
     }
 
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
-    VkDescriptorPoolCreateInfo pool_ci{};
-    pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    pool_ci.maxSets = 16;
-    pool_ci.poolSizeCount = 1;
-    pool_ci.pPoolSizes = &pool_size;
-    VkResult res = vkCreateDescriptorPool(impl_->device, &pool_ci, nullptr, &impl_->imgui_pool);
-    if (res != VK_SUCCESS) {
-        return vk_error(res, "vkCreateDescriptorPool(ImGui) failed");
-    }
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::StyleColorsDark();
-
-    // Minimal monochrome Koyuki HUD palette.
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 6.0f;
-    style.WindowBorderSize = 1.0f;
-    style.WindowPadding = ImVec2(12.0f, 10.0f);
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.05f, 0.06f, 0.84f);
-    style.Colors[ImGuiCol_Border] = ImVec4(0.28f, 0.28f, 0.32f, 0.70f);
-    style.Colors[ImGuiCol_Text] = ImVec4(0.93f, 0.94f, 0.96f, 1.0f);
+    ImGui::GetIO().IniFilename = nullptr; // Nothing in this UI is moved around by hand.
 
     if (!ImGui_ImplSDL3_InitForVulkan(window)) {
         ImGui::DestroyContext();
-        vkDestroyDescriptorPool(impl_->device, impl_->imgui_pool, nullptr);
-        impl_->imgui_pool = VK_NULL_HANDLE;
         return core::Error{core::ErrorCode::InternalError, "ImGui_ImplSDL3_InitForVulkan failed"};
     }
 
     ImGui_ImplVulkan_InitInfo init_info{};
+    init_info.ApiVersion = VK_API_VERSION_1_3;
     init_info.Instance = impl_->instance;
     init_info.PhysicalDevice = impl_->physical_device;
     init_info.Device = impl_->device;
     init_info.QueueFamily = impl_->queue_family;
     init_info.Queue = impl_->queue;
-    init_info.DescriptorPool = impl_->imgui_pool;
+    init_info.DescriptorPoolSize = 64; // One per font atlas page and picture shown in the UI
     init_info.MinImageCount = 2;
     init_info.ImageCount =
         std::max<uint32_t>(2u, static_cast<uint32_t>(impl_->swapchain_images.size()));
-    init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     init_info.UseDynamicRendering = true;
-    init_info.PipelineRenderingCreateInfo.sType =
-        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
-    init_info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
-    init_info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &impl_->swapchain_format;
+    init_info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineRenderingCreateInfoKHR& target =
+        init_info.PipelineInfoMain.PipelineRenderingCreateInfo;
+    target.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
+    target.colorAttachmentCount = 1;
+    target.pColorAttachmentFormats = &impl_->swapchain_format;
 
     if (!ImGui_ImplVulkan_Init(&init_info)) {
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
-        vkDestroyDescriptorPool(impl_->device, impl_->imgui_pool, nullptr);
-        impl_->imgui_pool = VK_NULL_HANDLE;
         return core::Error{core::ErrorCode::InternalError, "ImGui_ImplVulkan_Init failed"};
     }
 
@@ -2188,10 +2162,6 @@ void VulkanRenderer::shutdown_imgui() noexcept {
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
-    if (impl_->imgui_pool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(impl_->device, impl_->imgui_pool, nullptr);
-        impl_->imgui_pool = VK_NULL_HANDLE;
-    }
     impl_->imgui_initialized = false;
 #endif
 }

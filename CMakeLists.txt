@@ -276,7 +276,7 @@ FetchContent_MakeAvailable(volk)
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG v1.91.8
+    GIT_TAG v1.92.9b
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(imgui)
@@ -348,8 +348,18 @@ if(KOYUKI_BUILD_APP)
         src/app/image_writer.hpp
         src/app/image_writer.cpp
         src/app/utf8_path.hpp
+        src/app/time_text.hpp
         src/app/telemetry_hud.hpp
         src/app/telemetry_hud.cpp
+        src/app/ui/imgui_include.hpp
+        src/app/ui/system_fonts.hpp
+        src/app/ui/system_fonts.cpp
+        src/app/ui/theme.hpp
+        src/app/ui/theme.cpp
+        src/app/ui/vector_path.hpp
+        src/app/ui/vector_path.cpp
+        src/app/ui/icons.hpp
+        src/app/ui/icons.cpp
     )
     add_library(koyuki::player ALIAS koyuki_player)
     target_link_libraries(koyuki_player
@@ -361,6 +371,16 @@ if(KOYUKI_BUILD_APP)
         PRIVATE
             koyuki_warnings
     )
+
+    if(UNIX AND NOT APPLE)
+        find_package(Fontconfig)
+        if(Fontconfig_FOUND)
+            target_compile_definitions(koyuki_player PRIVATE KOYUKI_HAS_FONTCONFIG=1)
+            target_link_libraries(koyuki_player PRIVATE Fontconfig::Fontconfig)
+        else()
+            message(WARNING "Fontconfig not found: the UI will show Latin letters only")
+        endif()
+    endif()
 
     add_executable(koyukiplay src/app/main.cpp)
     target_link_libraries(koyukiplay

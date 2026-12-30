@@ -2,6 +2,7 @@
 
 #include "app/player_session.hpp"
 #include "app/telemetry_hud.hpp"
+#include "app/ui/theme.hpp"
 #include "core/frame_pool.hpp"
 #include "gpu/vulkan_renderer.hpp"
 
@@ -17,6 +18,8 @@ namespace koyuki::app {
 
 struct PlayerAppConfig {
     bool force_software_decode{false};
+    // Size of the UI, where 1 fits a display at 100 %. 0 follows the display.
+    float ui_scale{0.0f};
     // Runs right before the UI of each frame is built. Lets a test feed input.
     std::function<void()> before_ui_frame{};
 };
@@ -63,6 +66,9 @@ private:
     void release_pictures() noexcept;
     void fit_window_to_video();
     void update_display_rate();
+    // Window units per design pixel.
+    [[nodiscard]] float ui_scale() const;
+    void update_ui_scale();
     void update_title();
     void build_ui(const PlaybackStats& stats);
     static void record_ui(void* vk_command_buffer, void* user_data);
@@ -81,6 +87,9 @@ private:
     FrameHandle held_frame_{};
     PlayerSession session_;
     TelemetryHud hud_{};
+    ui::Theme theme_{};
+    float applied_ui_scale_{0.0f};
+    double ui_ms_{0.0}; // CPU time of building the UI, smoothed
 
     bool running_{true};
     bool ui_ready_{false};

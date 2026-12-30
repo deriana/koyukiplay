@@ -2,10 +2,11 @@
 
 #include "core/logger.hpp"
 
+#include "app/ui/imgui_include.hpp"
+
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
 #endif
-#include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
 #if defined(_MSC_VER)
@@ -64,14 +65,20 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
         "KoyukiPlay",
         1280,
         720,
-        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+            SDL_WINDOW_HIDDEN));
     if (!window_) {
         core::Logger::error("app", SDL_GetError());
         return core::Error{core::ErrorCode::InternalError, "The window could not be created"};
     }
 
+    const float scale = ui_scale();
+    const auto scaled = [scale](float length) { return static_cast<int>(length * scale + 0.5f); };
     // Smaller than this, the controls no longer fit.
-    SDL_SetWindowMinimumSize(window_.get(), 480, 270);
+    SDL_SetWindowMinimumSize(window_.get(), scaled(480.0f), scaled(270.0f));
+    SDL_SetWindowSize(window_.get(), scaled(1280.0f), scaled(720.0f));
+    SDL_SetWindowPosition(window_.get(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    SDL_ShowWindow(window_.get());
 
     gpu::VulkanInitConfig vulkan_config{};
     vulkan_config.window = window_.get();
@@ -83,7 +90,10 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
                            res.error().native_code};
     }
     ui_ready_ = renderer_.init_imgui(window_.get()).is_ok();
-    if (!ui_ready_) {
+    if (ui_ready_) {
+        theme_.load_fonts();
+        update_ui_scale();
+    } else {
         core::Logger::warn("app", "Dear ImGui is unavailable; only the keyboard works");
     }
 
@@ -122,12 +132,30 @@ void PlayerApp::fit_window_to_video() {
     if (info.width <= 0 || info.height <= 0) {
         return;
     }
-    const double scale = std::min({1.0,
-                                   1280.0 / static_cast<double>(info.width),
-                                   720.0 / static_cast<double>(info.height)});
+    const double limit = ui_scale();
+    const double scale = std::min({limit,
+                                   1280.0 * limit / static_cast<double>(info.width),
+                                   720.0 * limit / static_cast<double>(info.height)});
     SDL_SetWindowSize(window_.get(),
                       std::max(static_cast<int>(info.width * scale + 0.5), 1),
                       std::max(static_cast<int>(info.height * scale + 0.5), 1));
+}
+
+float PlayerApp::ui_scale() const {
+    if (config_.ui_scale > 0.0f) {
+        return config_.ui_scale;
+    }
+    const float display = SDL_GetWindowDisplayScale(window_.get());
+    const float density = SDL_GetWindowPixelDensity(window_.get());
+    return display > 0.0f && density > 0.0f ? display / density : 1.0f;
+}
+
+void PlayerApp::update_ui_scale() {
+    const float scale = ui_scale();
+    if (ui_ready_ && scale != applied_ui_scale_) {
+        applied_ui_scale_ = scale;
+        theme_.apply(scale);
+    }
 }
 
 void PlayerApp::update_display_rate() {
@@ -230,6 +258,9 @@ void PlayerApp::process_event(const SDL_Event& event) {
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
             update_display_rate();
             break;
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+            update_ui_scale();
+            break;
         case SDL_EVENT_KEY_DOWN:
             handle_key(event.key);
             break;
@@ -252,7 +283,8 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
               session_.media_info(),
               stats,
               renderer_.telemetry(),
-              render_fps_);
+              render_fps_,
+              ui_ms_);
     ImGui::Render();
 }
 
@@ -302,7 +334,9 @@ bool PlayerApp::run_frame() {
     const float blend_alpha = engine.compute_blend_alpha();
 
     if (ui_ready_) {
+        const int64_t start_ns = steady_now_ns();
         build_ui(engine.stats());
+        ui_ms_ += (static_cast<double>(steady_now_ns() - start_ns) / 1e6 - ui_ms_) * 0.05;
     }
     auto res = renderer_.render_frame(frame ? frame.get() : nullptr,
                                       subtitles,

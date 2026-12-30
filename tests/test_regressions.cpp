@@ -225,7 +225,8 @@ TEST_CASE("Video longer than its audio plays to the end", "[regression][eof]") {
 }
 
 TEST_CASE("Audio that starts late is heard at its own timestamp", "[regression][audio]") {
-    REQUIRE_MEDIA("late_audio.mkv"); // 60 fps video from 0 s, audio from 4 s
+    REQUIRE_MEDIA("late_audio.mkv"); // 60 fps video from 0 s, audio from 6 s: further away
+                                     // than the video queue reaches
     Player player("late_audio.mkv");
 
     double first_heard_at = -1.0;
@@ -237,9 +238,12 @@ TEST_CASE("Audio that starts late is heard at its own timestamp", "[regression][
         } else if (player.engine.poll_video_frame()) {
             ++pictures_before_audio;
         }
+        // The silence before the audio is ready at once; the pictures need time to be decoded.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    REQUIRE(first_heard_at == Catch::Approx(4.0).margin(0.03));
-    REQUIRE(pictures_before_audio > 100);
+    INFO("pictures before the audio: " << pictures_before_audio);
+    REQUIRE(first_heard_at == Catch::Approx(6.0).margin(0.03));
+    REQUIRE(pictures_before_audio > 200);
 }
 
 TEST_CASE("Files without audio have a running position", "[regression][video_only]") {

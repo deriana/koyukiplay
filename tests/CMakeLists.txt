@@ -136,8 +136,8 @@ if(KOYUKI_FFMPEG_EXECUTABLE)
         -f lavfi -i testsrc2=s=320x180:r=25:d=3
         -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
     koyuki_regression_media(late_audio.mkv
-        -f lavfi -i testsrc2=s=320x180:r=60:d=6
-        -itsoffset 4 -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
+        -f lavfi -i testsrc2=s=320x180:r=60:d=8
+        -itsoffset 6 -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
     koyuki_regression_media(video_only.mkv
         -f lavfi -i testsrc2=s=320x180:r=25:d=5 -vf setsar=4/3 ${_video})
     koyuki_regression_media(movtext.mp4

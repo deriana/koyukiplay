@@ -103,6 +103,10 @@ void PlayerSession::seek_ns(int64_t target_ns) {
         return;
     }
     engine_.seek_ns(target_ns);
+    resume_from_end();
+}
+
+void PlayerSession::resume_from_end() {
     if (state_ == PlayerState::Ended) {
         engine_.play();
         state_ = PlayerState::Playing;

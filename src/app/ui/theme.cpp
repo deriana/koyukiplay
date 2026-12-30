@@ -93,9 +93,9 @@ void Theme::apply(float scale) {
     ImGui::StyleColorsDark(&style);
     set(ImGuiCol_Text, color::kText);
     set(ImGuiCol_TextDisabled, color::kDim);
-    set(ImGuiCol_WindowBg, color::kPanel, 0.97f);
+    set(ImGuiCol_WindowBg, color::kPanel);
     set(ImGuiCol_ChildBg, color::kPanel, 0.0f);
-    set(ImGuiCol_PopupBg, color::kPanel, 0.97f);
+    set(ImGuiCol_PopupBg, color::kPanel);
     set(ImGuiCol_Border, color::kBorder);
     set(ImGuiCol_FrameBg, color::kBackground);
     set(ImGuiCol_FrameBgHovered, color::kSelected, 0.6f);

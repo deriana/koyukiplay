@@ -62,6 +62,16 @@ struct RgbaImage {
     std::vector<uint8_t> pixels{};
 };
 
+// How the picture is placed in the window.
+struct VideoView {
+    // Pixels at the edges of the window that the picture stays clear of.
+    uint32_t inset_top{0};
+    uint32_t inset_right{0};
+    uint32_t inset_bottom{0};
+    double aspect{0.0}; // Width divided by height; 0 uses what the file says
+    double zoom{1.0};   // 1 shows the whole picture; more cuts off its edges
+};
+
 // Callback invoked inside Vulkan 1.3 dynamic rendering pass to draw Dear ImGui overlay.
 using OverlayRecordCallback = void (*)(void* vk_command_buffer, void* user_data);
 
@@ -89,6 +99,7 @@ public:
     // Waits for the GPU, then forgets the current picture and every imported decoder texture. Call
     // before closing the media file the pictures came from.
     void clear_picture() noexcept;
+    void set_video_view(const VideoView& view) noexcept;
     void set_shader_mode(ShaderMode mode) noexcept;
     void cycle_shader_mode() noexcept;
     [[nodiscard]] ShaderMode shader_mode() const noexcept;
@@ -124,7 +135,8 @@ public:
     [[nodiscard]] bool is_initialized() const noexcept;
     // Turns false for good once importing a D3D11 texture fails.
     [[nodiscard]] bool d3d11_interop_supported() const noexcept;
-    // Size of the letterboxed picture on screen; subtitle overlays should be rendered at this size.
+    // Size of the part of the window that shows the picture; subtitle overlays should be rendered
+    // at this size.
     [[nodiscard]] uint32_t video_area_width() const noexcept;
     [[nodiscard]] uint32_t video_area_height() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;

@@ -1,0 +1,151 @@
+#include "app/media_files.hpp"
+
+#include "app/utf8_path.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+
+namespace koyuki::app {
+
+namespace {
+
+[[nodiscard]] constexpr char lower(char c) noexcept {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+[[nodiscard]] constexpr bool is_digit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+[[nodiscard]] bool has_extension(std::string_view path, std::string_view list) {
+    const size_t dot = path.find_last_of("./\\");
+    if (dot == std::string_view::npos || path[dot] != '.') {
+        return false;
+    }
+    std::string extension(path.substr(dot + 1));
+    std::transform(extension.begin(), extension.end(), extension.begin(), lower);
+    while (!list.empty()) {
+        const size_t end = std::min(list.find(';'), list.size());
+        if (list.substr(0, end) == extension) {
+            return true;
+        }
+        list.remove_prefix(std::min(end + 1, list.size()));
+    }
+    return false;
+}
+
+[[nodiscard]] std::vector<std::string> media_files_in(const std::filesystem::path& folder) {
+    std::vector<std::string> files;
+    std::error_code error;
+    std::filesystem::directory_iterator it(
+        folder, std::filesystem::directory_options::skip_permission_denied, error);
+    for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+        std::string path = path_to_utf8(it->path());
+        std::error_code ignored;
+        if (is_media_file(path) && it->is_regular_file(ignored)) {
+            files.push_back(std::move(path));
+        }
+    }
+    std::sort(files.begin(), files.end(), natural_less);
+    return files;
+}
+
+} // namespace
+
+bool is_media_file(std::string_view utf8_path) {
+    return has_extension(utf8_path, kVideoExtensions) || has_extension(utf8_path, kAudioExtensions);
+}
+
+bool is_subtitle_file(std::string_view utf8_path) {
+    return has_extension(utf8_path, kSubtitleExtensions);
+}
+
+bool natural_less(std::string_view a, std::string_view b) noexcept {
+    const std::string_view whole_a = a;
+    const std::string_view whole_b = b;
+    while (!a.empty() && !b.empty()) {
+        if (is_digit(a[0]) && is_digit(b[0])) {
+            const auto take_number = [](std::string_view& text) {
+                while (text.size() > 1 && text[0] == '0' && is_digit(text[1])) {
+                    text.remove_prefix(1);
+                }
+                size_t length = 0;
+                while (length < text.size() && is_digit(text[length])) {
+                    ++length;
+                }
+                const std::string_view number = text.substr(0, length);
+                text.remove_prefix(length);
+                return number;
+            };
+            const std::string_view number_a = take_number(a);
+            const std::string_view number_b = take_number(b);
+            if (number_a.size() != number_b.size()) {
+                return number_a.size() < number_b.size();
+            }
+            if (number_a != number_b) {
+                return number_a < number_b;
+            }
+            continue;
+        }
+        const auto char_a = static_cast<unsigned char>(lower(a[0]));
+        const auto char_b = static_cast<unsigned char>(lower(b[0]));
+        if (char_a != char_b) {
+            return char_a < char_b;
+        }
+        a.remove_prefix(1);
+        b.remove_prefix(1);
+    }
+    if (a.empty() != b.empty()) {
+        return a.empty();
+    }
+    return whole_a < whole_b; // Names such as "01" and "1" still need a fixed order.
+}
+
+bool is_same_series(std::string_view a, std::string_view b) noexcept {
+    size_t at = 0;
+    while (at < a.size() && at < b.size() && lower(a[at]) == lower(b[at])) {
+        ++at;
+    }
+    if (at == a.size() || at == b.size()) {
+        return false;
+    }
+    const bool inside_number = at > 0 && is_digit(a[at - 1]);
+    return (is_digit(a[at]) && is_digit(b[at])) ||
+           (inside_number && (is_digit(a[at]) || is_digit(b[at])));
+}
+
+std::vector<std::string> media_files_beside(const std::string& utf8_path) {
+    const std::filesystem::path path = path_from_utf8(utf8_path);
+    const std::filesystem::path folder = path.has_parent_path() ? path.parent_path() : ".";
+    std::vector<std::string> files = media_files_in(folder);
+
+    const std::filesystem::path name = path.filename();
+    const auto self = std::find_if(files.begin(), files.end(), [&name](const std::string& file) {
+        return path_from_utf8(file).filename() == name;
+    });
+    if (self != files.end()) {
+        *self = utf8_path;
+    } else {
+        files.insert(std::upper_bound(files.begin(), files.end(), utf8_path, natural_less),
+                     utf8_path);
+    }
+    return files;
+}
+
+std::vector<std::string> expand_folders(const std::vector<std::string>& utf8_paths) {
+    std::vector<std::string> files;
+    for (const std::string& path : utf8_paths) {
+        std::error_code ignored;
+        if (std::filesystem::is_directory(path_from_utf8(path), ignored)) {
+            std::vector<std::string> inside = media_files_in(path_from_utf8(path));
+            files.insert(files.end(),
+                         std::make_move_iterator(inside.begin()),
+                         std::make_move_iterator(inside.end()));
+        } else if (utf8_paths.size() == 1 || is_media_file(path)) {
+            files.push_back(path);
+        }
+    }
+    return files;
+}
+
+} // namespace koyuki::app

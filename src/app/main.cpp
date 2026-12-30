@@ -1,4 +1,5 @@
 #include "app/player_app.hpp"
+#include "app/utf8_path.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -16,12 +17,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
 namespace {
 
-constexpr const char* kUsage = "Usage: koyukiplay [--sw] [media_file]\n"
+constexpr const char* kUsage = "Usage: koyukiplay [--sw] [file or folder]...\n"
                                "  --sw    Decode on the CPU instead of the graphics card\n";
 
 // Command line arguments in UTF-8. On Windows argv has already been converted to the ANSI code
@@ -74,21 +76,33 @@ void connect_terminal_output() {
 #endif
 }
 
+// Where the settings are kept, for example %APPDATA%\KoyukiPlay.
+[[nodiscard]] std::filesystem::path default_config_dir() {
+    char* folder = SDL_GetPrefPath(nullptr, "KoyukiPlay");
+    if (folder == nullptr) {
+        return {};
+    }
+    std::filesystem::path path = koyuki::app::path_from_utf8(folder);
+    SDL_free(folder);
+    return path;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     connect_terminal_output();
 
     koyuki::app::PlayerAppConfig config{};
-    std::string media_path;
+    config.config_dir = default_config_dir();
+    std::vector<std::string> media_paths;
     for (const std::string& arg : utf8_arguments(argc, argv)) {
         if (arg == "--sw") {
             config.force_software_decode = true;
         } else if (arg == "--help" || arg == "-h") {
             std::fputs(kUsage, stdout);
             return 0;
-        } else if (media_path.empty()) {
-            media_path = arg;
+        } else {
+            media_paths.push_back(arg);
         }
     }
 
@@ -100,8 +114,8 @@ int main(int argc, char** argv) {
             SDL_MESSAGEBOX_ERROR, "KoyukiPlay", message.c_str(), nullptr);
         return 1;
     }
-    if (!media_path.empty()) {
-        app.open_file(media_path);
+    if (!media_paths.empty()) {
+        app.open_files(media_paths);
     }
     app.run();
     return 0;

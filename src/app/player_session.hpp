@@ -43,6 +43,8 @@ public:
     void toggle_pause();
     void seek_ns(int64_t target_ns);
     void seek_relative_ns(int64_t delta_ns);
+    // Call after a seek that went straight to the engine: plays on if the end had been reached.
+    void resume_from_end();
 
     // Dragging the seek bar: playback holds still and shows the picture under the pointer. A new
     // seek starts only after the previous picture has arrived, so the drag never falls behind.
@@ -65,6 +67,7 @@ public:
         return engine_.media_info();
     }
     [[nodiscard]] PlaybackEngine& engine() noexcept { return engine_; }
+    [[nodiscard]] const PlaybackEngine& engine() const noexcept { return engine_; }
 
 private:
     void release_and_close();

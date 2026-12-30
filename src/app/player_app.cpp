@@ -20,8 +20,6 @@ namespace koyuki::app {
 
 namespace {
 
-constexpr int64_t kNsPerSec = 1'000'000'000LL;
-
 [[nodiscard]] int64_t steady_now_ns() noexcept {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
@@ -39,12 +37,17 @@ PlayerApp::PlayerApp(std::unique_ptr<audio::IAudioSink> audio_sink)
     : session_(std::move(audio_sink)) {}
 
 PlayerApp::~PlayerApp() noexcept {
+    if (window_) {
+        save_settings();
+    }
     session_.stop();
     renderer_.shutdown();
 }
 
 core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
     config_ = std::move(config);
+    load_settings();
+    actions_.reserve(16);
 
     sdl_.ok = SDL_Init(SDL_INIT_VIDEO);
     if (!sdl_.ok) {
@@ -76,8 +79,20 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
     const auto scaled = [scale](float length) { return static_cast<int>(length * scale + 0.5f); };
     // Smaller than this, the controls no longer fit.
     SDL_SetWindowMinimumSize(window_.get(), scaled(480.0f), scaled(270.0f));
-    SDL_SetWindowSize(window_.get(), scaled(1280.0f), scaled(720.0f));
+    // The window opens as it was left; the first time it takes the size of the video.
+    window_fitted_ = settings_.window_width > 0 && settings_.window_height > 0;
+    int width = window_fitted_ ? settings_.window_width : scaled(1280.0f);
+    int height = window_fitted_ ? settings_.window_height : scaled(720.0f);
+    if (SDL_Rect room{};
+        SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_.get()), &room)) {
+        width = std::min(width, room.w);
+        height = std::min(height, room.h);
+    }
+    SDL_SetWindowSize(window_.get(), width, height);
     SDL_SetWindowPosition(window_.get(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    if (settings_.window_maximized) {
+        SDL_MaximizeWindow(window_.get());
+    }
     SDL_ShowWindow(window_.get());
 
     gpu::VulkanInitConfig vulkan_config{};
@@ -91,17 +106,14 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
     }
     ui_ready_ = renderer_.init_imgui(window_.get()).is_ok();
     if (ui_ready_) {
-        theme_.load_fonts();
+        ui_.load_fonts();
         update_ui_scale();
     } else {
         core::Logger::warn("app", "Dear ImGui is unavailable; only the keyboard works");
     }
 
-    PlaybackOptions options{};
-    options.enable_hw_decode = !config_.force_software_decode;
-    options.prefer_zero_copy = renderer_.d3d11_interop_supported();
-    session_.set_playback_options(options);
     session_.set_release_pictures([this]() { release_pictures(); });
+    apply_settings();
 
     fps_window_start_ms_ = SDL_GetTicks();
     last_input_ms_ = fps_window_start_ms_;
@@ -114,17 +126,6 @@ void PlayerApp::release_pictures() noexcept {
     for (FrameHandle& frame : in_flight_frames_) {
         frame.reset();
     }
-}
-
-void PlayerApp::open_file(const std::string& utf8_path) {
-    if (session_.open(utf8_path)) {
-        update_display_rate();
-        if (!window_fitted_) {
-            window_fitted_ = true;
-            fit_window_to_video();
-        }
-    }
-    update_title();
 }
 
 void PlayerApp::fit_window_to_video() {
@@ -154,7 +155,7 @@ void PlayerApp::update_ui_scale() {
     const float scale = ui_scale();
     if (ui_ready_ && scale != applied_ui_scale_) {
         applied_ui_scale_ = scale;
-        theme_.apply(scale);
+        ui_.set_scale(scale);
     }
 }
 
@@ -175,72 +176,6 @@ void PlayerApp::update_title() {
     }
 }
 
-void PlayerApp::toggle_fullscreen() {
-    const bool fullscreen = (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN) != 0;
-    SDL_SetWindowFullscreen(window_.get(), !fullscreen);
-    renderer_.notify_resize(0, 0);
-}
-
-void PlayerApp::handle_key(const SDL_KeyboardEvent& key) {
-    PlaybackEngine& engine = session_.engine();
-    const int64_t step = (key.mod & SDL_KMOD_SHIFT) != 0 ? 1 : 5;
-
-    switch (key.key) {
-        case SDLK_Q:
-            running_ = false;
-            break;
-        case SDLK_ESCAPE:
-            if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN) != 0) {
-                toggle_fullscreen();
-            }
-            break;
-        case SDLK_SPACE:
-            session_.toggle_pause();
-            break;
-        case SDLK_LEFT:
-            session_.seek_relative_ns(-step * kNsPerSec);
-            break;
-        case SDLK_RIGHT:
-            session_.seek_relative_ns(step * kNsPerSec);
-            break;
-        case SDLK_PAGEUP:
-            (void)engine.next_chapter();
-            break;
-        case SDLK_PAGEDOWN:
-            (void)engine.previous_chapter();
-            break;
-        case SDLK_A:
-            engine.cycle_audio_track();
-            break;
-        case SDLK_S:
-            engine.cycle_subtitle_track();
-            break;
-        case SDLK_V:
-            renderer_.cycle_shader_mode();
-            break;
-        case SDLK_N:
-            engine.toggle_night_mode();
-            break;
-        case SDLK_T:
-            engine.toggle_temporal_interpolation();
-            break;
-        case SDLK_F:
-            toggle_fullscreen();
-            break;
-        case SDLK_I:
-            hud_.toggle();
-            break;
-        case SDLK_LEFTBRACKET:
-            engine.set_speed(engine.stats().speed - 0.25);
-            break;
-        case SDLK_RIGHTBRACKET:
-            engine.set_speed(engine.stats().speed + 0.25);
-            break;
-        default:
-            break;
-    }
-}
-
 void PlayerApp::process_event(const SDL_Event& event) {
     if (ui_ready_) {
         ImGui_ImplSDL3_ProcessEvent(&event);
@@ -254,6 +189,11 @@ void PlayerApp::process_event(const SDL_Event& event) {
         case SDL_EVENT_WINDOW_RESIZED:
             renderer_.notify_resize(static_cast<uint32_t>(event.window.data1),
                                     static_cast<uint32_t>(event.window.data2));
+            remember_window_size();
+            break;
+        case SDL_EVENT_WINDOW_MAXIMIZED:
+        case SDL_EVENT_WINDOW_RESTORED:
+            remember_window_size();
             break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
             update_display_rate();
@@ -264,10 +204,19 @@ void PlayerApp::process_event(const SDL_Event& event) {
         case SDL_EVENT_KEY_DOWN:
             handle_key(event.key);
             break;
+        case SDL_EVENT_DROP_BEGIN:
+        case SDL_EVENT_DROP_FILE:
+        case SDL_EVENT_DROP_COMPLETE:
+            handle_file_drop(event);
+            break;
         default:
             break;
     }
-    if (event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_CLIPBOARD_UPDATE) {
+    const bool window_event =
+        event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST;
+    const bool input_event =
+        event.type >= SDL_EVENT_KEY_DOWN && event.type < SDL_EVENT_CLIPBOARD_UPDATE;
+    if (window_event || input_event) {
         last_input_ms_ = SDL_GetTicks();
     }
 }
@@ -279,6 +228,14 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
         config_.before_ui_frame();
     }
     ImGui::NewFrame();
+    const ui::UiView view{.state = session_.state(),
+                          .session = session_,
+                          .stats = stats,
+                          .playlist = playlist_,
+                          .settings = settings_,
+                          .fullscreen = is_fullscreen(),
+                          .statistics_visible = hud_.is_visible()};
+    ui_.draw(view, actions_);
     hud_.draw(session_.filename(),
               session_.media_info(),
               stats,
@@ -286,6 +243,14 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
               render_fps_,
               ui_ms_);
     ImGui::Render();
+
+    const ui::Insets insets = ui_.insets();
+    const ImVec2 density = ImGui::GetIO().DisplayFramebufferScale;
+    gpu::VideoView video_view{};
+    video_view.inset_top = static_cast<uint32_t>(insets.top * density.y + 0.5f);
+    video_view.inset_right = static_cast<uint32_t>(insets.right * density.x + 0.5f);
+    video_view.inset_bottom = static_cast<uint32_t>(insets.bottom * density.y + 0.5f);
+    renderer_.set_video_view(video_view);
 }
 
 void PlayerApp::record_ui(void* vk_command_buffer, void* /*user_data*/) {
@@ -309,10 +274,16 @@ bool PlayerApp::run_frame() {
     if (!running_) {
         return false;
     }
+    take_dialog_result();
 
     PlaybackEngine& engine = session_.engine();
     engine.on_display_tick(steady_now_ns());
     session_.update();
+    if (session_.state() == PlayerState::Ended && last_state_ != PlayerState::Ended) {
+        advance_after_end();
+    }
+    last_state_ = session_.state();
+    allow_screen_saver(last_state_ != PlayerState::Playing);
 
     FrameHandle frame = engine.poll_video_frame();
     if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_MINIMIZED) != 0) {
@@ -356,6 +327,12 @@ bool PlayerApp::run_frame() {
     in_flight_frames_[in_flight_index_] = std::move(frame);
     in_flight_index_ = (in_flight_index_ + 1u) % in_flight_frames_.size();
 
+    // Only now, because opening another file takes back every picture used above.
+    for (const Action& action : actions_) {
+        run_command(action);
+    }
+    actions_.clear();
+
     ++fps_frames_;
     const uint64_t now_ms = SDL_GetTicks();
     if (now_ms - fps_window_start_ms_ >= 500) {
@@ -363,9 +340,11 @@ bool PlayerApp::run_frame() {
                       static_cast<double>(now_ms - fps_window_start_ms_);
         fps_frames_ = 0;
         fps_window_start_ms_ = now_ms;
-        update_title();
     }
-    return true;
+    if (save_settings_at_ms_ != 0 && now_ms >= save_settings_at_ms_) {
+        save_settings();
+    }
+    return running_;
 }
 
 void PlayerApp::run() {

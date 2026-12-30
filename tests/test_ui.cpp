@@ -5,9 +5,12 @@
 #include "app/utf8_path.hpp"
 #include "audio/silent_audio_sink.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -41,6 +44,9 @@ class Driver {
 public:
     explicit Driver(PlayerAppConfig config = {}) {
         config.before_ui_frame = [this]() { feed_input(); };
+        if (config.ui_scale == 0.0f) {
+            config.ui_scale = 1.0f; // The positions below are for this size.
+        }
         auto res = app.initialize(std::move(config));
         if (res.is_err()) {
             SKIP("No window with Vulkan 1.3 here: " << res.error().message);
@@ -65,8 +71,14 @@ public:
         return true;
     }
 
+    void open(const std::string& path) { app.open_files({path}); }
+
     void move(float x, float y) {
         mouse_ = ImVec2(x, y);
+        frames(2);
+    }
+    void scroll(float steps) {
+        wheel_ = steps;
         frames(2);
     }
     void press(int button = 0) {
@@ -109,6 +121,21 @@ public:
         return image;
     }
 
+    [[nodiscard]] float width() const { return ImGui::GetIO().DisplaySize.x; }
+    [[nodiscard]] float height() const { return ImGui::GetIO().DisplaySize.y; }
+    // Middle of the seek bar and of the row of buttons below it.
+    [[nodiscard]] float seek_y() const { return height() - 84.0f; }
+    [[nodiscard]] float buttons_y() const { return height() - 41.0f; }
+    [[nodiscard]] double position_s() {
+        return static_cast<double>(app.session().engine().stats().position_ns) / 1e9;
+    }
+    bool wait_for_picture() {
+        const uint64_t before = app.session().engine().stats().presented_frames;
+        return run_until([&] {
+            return app.session().engine().stats().presented_frames > before + 5;
+        });
+    }
+
     PlayerApp app{std::make_unique<koyuki::audio::SilentAudioSink>()};
 
 private:
@@ -119,43 +146,260 @@ private:
             io.AddMouseButtonEvent(button, down);
         }
         buttons_.clear();
+        if (wheel_ != 0.0f) {
+            io.AddMouseWheelEvent(0.0f, wheel_);
+            wheel_ = 0.0f;
+        }
     }
 
     ImVec2 mouse_{-1.0f, -1.0f};
     std::vector<std::pair<int, bool>> buttons_{};
+    float wheel_{0.0f};
 };
+
+// A folder with settings for a window of a known size.
+struct ConfigFolder {
+    std::filesystem::path path{std::filesystem::temp_directory_path() / "koyuki_ui_config"};
+
+    explicit ConfigFolder(const std::string& settings = {}) {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+        std::ofstream(path / "settings.txt") << "window_width=1100\nwindow_height=620\n" << settings;
+    }
+    ~ConfigFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    ConfigFolder(const ConfigFolder&) = delete;
+    ConfigFolder& operator=(const ConfigFolder&) = delete;
+
+    [[nodiscard]] PlayerAppConfig config() const {
+        PlayerAppConfig result{};
+        result.config_dir = path;
+        return result;
+    }
+    [[nodiscard]] std::string settings() const {
+        std::ifstream file(path / "settings.txt");
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+};
+
+std::string anime() {
+    return koyuki::app::path_to_utf8(std::filesystem::path(KOYUKI_TEST_MEDIA_DIR) /
+                                     "phase3_anime_chapters_dual_ass.mkv");
+}
 
 } // namespace
 
 TEST_CASE("The window opens without a file and plays several in a row", "[ui]") {
     REQUIRE_MEDIA("sync.mkv");
     REQUIRE_MEDIA("video_only.mkv");
-    Driver ui;
-    (void)ui.shot("01_empty");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.frames(20);
+    (void)ui.shot("01_start");
     REQUIRE(ui.app.session().state() == PlayerState::Empty);
 
-    ui.app.open_file(media("sync.mkv"));
-    REQUIRE(ui.run_until([&] { return ui.app.session().engine().stats().presented_frames > 10; }));
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    ui.move(500, 300);
+    ui.frames(30);
     ui.key(SDLK_I);
     (void)ui.shot("02_playing");
+    ui.key(SDLK_I);
 
     for (int i = 0; i < 20; ++i) {
-        ui.app.open_file(media(i % 2 == 0 ? "video_only.mkv" : "sync.mkv"));
+        ui.open(media(i % 2 == 0 ? "video_only.mkv" : "sync.mkv"));
         ui.frames(5);
         REQUIRE(ui.app.session().state() == PlayerState::Playing);
     }
-    ui.app.open_file(media("missing.mkv"));
-    ui.frames(3);
+    ui.open(media("missing.mkv"));
+    ui.frames(20);
     REQUIRE(ui.app.session().state() == PlayerState::Failed);
     (void)ui.shot("03_failed");
+}
+
+TEST_CASE("The first video decides the size of a new window", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    Driver ui;
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    const auto& info = ui.app.session().media_info();
+    REQUIRE(ui.width() / ui.height() ==
+            Catch::Approx(static_cast<double>(info.width) / info.height).margin(0.02));
+    ui.move(200, 100);
+    ui.frames(20);
+    (void)ui.shot("04_fitted");
+}
+
+TEST_CASE("Mouse and buttons control playback", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    auto& session = ui.app.session();
+
+    // Click on the picture and on the main button
+    ui.click(500, 300);
+    REQUIRE(session.state() == PlayerState::Paused);
+    ui.click(41, ui.buttons_y());
+    REQUIRE(session.state() == PlayerState::Playing);
+    ui.key(SDLK_SPACE);
+    REQUIRE(session.state() == PlayerState::Paused);
+
+    // A click on the seek bar jumps, a drag follows
+    const double length = static_cast<double>(session.media_info().duration_ns) / 1e9;
+    ui.click(ui.width() * 0.5f, ui.seek_y());
+    REQUIRE(ui.position_s() == Catch::Approx(length * 0.5).margin(length * 0.02));
+    REQUIRE(session.state() == PlayerState::Paused);
+    ui.press();
+    for (float x = 0.5f; x < 0.8f; x += 0.02f) {
+        ui.move(ui.width() * x, ui.seek_y());
+    }
+    REQUIRE(session.is_scrubbing());
+    ui.frames(20);
+    (void)ui.shot("05_seeking");
+    ui.release();
+    REQUIRE_FALSE(session.is_scrubbing());
+    REQUIRE(ui.position_s() > length * 0.7);
+    REQUIRE(session.state() == PlayerState::Paused);
+
+    // Volume: slider, wheel, mute
+    ui.click(256.0f + 110.0f * 0.4f, ui.buttons_y());
+    REQUIRE(session.engine().volume() == Catch::Approx(0.5).margin(0.02));
+    ui.move(500, 300);
+    ui.scroll(2.0f);
+    REQUIRE(session.engine().volume() == Catch::Approx(0.6).margin(0.02));
+    ui.click(233, ui.buttons_y());
+    REQUIRE(session.engine().muted());
+    ui.key(SDLK_UP);
+    REQUIRE_FALSE(session.engine().muted());
+
+    // Stop closes the file, play opens it again
+    ui.click(139, ui.buttons_y());
+    REQUIRE(session.state() == PlayerState::Empty);
+    ui.click(41, ui.buttons_y());
+    REQUIRE(session.state() == PlayerState::Playing);
+}
+
+TEST_CASE("Controls hide during playback and come back with the mouse", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    ui.move(500, 300);
+    REQUIRE(ui.wait_for_picture());
+    REQUIRE(ui.app.ui().controls_visible());
+    REQUIRE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }));
+    REQUIRE(ImGui::GetMouseCursor() == ImGuiMouseCursor_None);
+    (void)ui.shot("06_hidden");
+    ui.move(510, 300);
+    REQUIRE(ui.app.ui().controls_visible());
+    REQUIRE(ImGui::GetMouseCursor() != ImGuiMouseCursor_None);
+
+    // Resting on the controls keeps them, and so does a pause.
+    ui.key(SDLK_HOME);
+    ui.move(500, ui.buttons_y());
+    REQUIRE_FALSE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }, 3500));
+    ui.key(SDLK_SPACE);
+    ui.move(500, 300);
+    REQUIRE_FALSE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }, 3500));
+}
+
+TEST_CASE("Menus open, act and close with Escape", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    const auto any_popup = [] {
+        return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    };
+
+    ui.click(110, 15); // Playback
+    ui.frames(20);
+    REQUIRE(any_popup());
+    (void)ui.shot("07_menu");
+    ui.key(SDLK_ESCAPE);
+    ui.frames(3);
+    REQUIRE_FALSE(any_popup());
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+
+    ui.click(500, 200, 1);
+    ui.frames(10);
+    REQUIRE(any_popup());
+    (void)ui.shot("08_context_menu");
+    // A click beside the menu only closes it.
+    ui.click(1000, 400);
+    ui.frames(3);
+    REQUIRE_FALSE(any_popup());
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+
+    ui.click(ui.width() - 81.0f, ui.buttons_y());
+    ui.frames(10);
+    REQUIRE(any_popup());
+    (void)ui.shot("09_subtitles");
+    ui.key(SDLK_ESCAPE);
+    ui.frames(3);
+
+    ui.key(SDLK_F1);
+    ui.frames(20);
+    (void)ui.shot("10_keys");
+    ui.key(SDLK_ESCAPE);
+    ui.frames(20);
+}
+
+TEST_CASE("Settings are kept for the next start", "[ui]") {
+    const ConfigFolder folder("volume=0.4\nalways_show_controls=1\n");
+    {
+        Driver ui(folder.config());
+        REQUIRE(ui.width() == 1100.0f);
+        REQUIRE(ui.app.session().engine().volume() == Catch::Approx(0.4));
+        ui.open(anime());
+        REQUIRE(ui.wait_for_picture());
+        ui.move(500, 300);
+        // The picture sits between the bars instead of below them.
+        REQUIRE(ui.app.renderer().video_area_height() < 620 - 104);
+        (void)ui.shot("11_always_shown");
+        ui.key(SDLK_DOWN);
+        ui.key(SDLK_N);
+    }
+    REQUIRE(folder.settings().find("volume=0.35\n") != std::string::npos);
+    REQUIRE(folder.settings().find("night_mode=1\n") != std::string::npos);
+}
+
+TEST_CASE("The next episode follows by itself", "[ui]") {
+    REQUIRE_MEDIA("short_audio.mkv");
+    const std::filesystem::path series =
+        std::filesystem::temp_directory_path() / "koyuki_ui_series";
+    std::filesystem::remove_all(series);
+    std::filesystem::create_directories(series);
+    for (const char* name : {"雪の日 第9話.mkv", "雪の日 第10話.mkv"}) {
+        std::filesystem::copy_file(koyuki::app::path_from_utf8(media("short_audio.mkv")),
+                                   series / koyuki::app::path_from_utf8(name));
+    }
+    {
+        const ConfigFolder folder;
+        Driver ui(folder.config());
+        ui.open(koyuki::app::path_to_utf8(series / koyuki::app::path_from_utf8("雪の日 第9話.mkv")));
+        REQUIRE(ui.app.playlist().items().size() == 2);
+        REQUIRE(ui.run_until(
+            [&] { return ui.app.session().filename() == "雪の日 第10話.mkv"; }, 8000));
+        REQUIRE(ui.app.session().state() == PlayerState::Playing);
+        REQUIRE(std::string(SDL_GetWindowTitle(ui.app.window())) == "雪の日 第10話.mkv - KoyukiPlay");
+        REQUIRE(ui.run_until([&] { return ui.app.session().state() == PlayerState::Ended; }, 8000));
+        ui.frames(10);
+        (void)ui.shot("12_ended");
+        ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+        REQUIRE(ui.app.session().filename() == "雪の日 第9話.mkv");
+    }
+    std::filesystem::remove_all(series);
 }
 
 TEST_CASE("The picture on screen can be read back", "[ui]") {
     REQUIRE_MEDIA("sync.mkv");
     Driver ui;
     REQUIRE(ui.app.renderer().read_picture().is_err());
-    ui.app.open_file(media("sync.mkv"));
-    REQUIRE(ui.run_until([&] { return ui.app.session().engine().stats().presented_frames > 3; }));
+    ui.open(media("sync.mkv"));
+    REQUIRE(ui.wait_for_picture());
     auto picture = ui.app.renderer().read_picture();
     REQUIRE(picture.is_ok());
     REQUIRE(picture.value().width == 320);
@@ -166,4 +410,51 @@ TEST_CASE("The picture on screen can be read back", "[ui]") {
                                    pixels, 320, 180)
                 .is_ok());
     ui.frames(3);
+}
+TEST_CASE("A double click switches to fullscreen and back without pausing", "[ui]") {
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(anime());
+    REQUIRE(ui.wait_for_picture());
+    const auto fullscreen = [&] {
+        return (SDL_GetWindowFlags(ui.app.window()) & SDL_WINDOW_FULLSCREEN) != 0;
+    };
+    ui.move(500, 300);
+    for (int i = 0; i < 2; ++i) {
+        ui.press();
+        ui.release();
+    }
+    REQUIRE(ui.run_until(fullscreen));
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+    ui.frames(30);
+    (void)ui.shot("13_fullscreen");
+    ui.key(SDLK_ESCAPE);
+    REQUIRE(ui.run_until([&] { return !fullscreen(); }));
+    // The size of the fullscreen window is not the one to remember.
+    ui.frames(10);
+    REQUIRE(ui.app.settings().window_width == 1100);
+}
+
+TEST_CASE("The controls fit a small window and a large display scale", "[ui]") {
+    {
+        Driver ui; // As small as it gets
+        SDL_SetWindowSize(ui.app.window(), 10, 10);
+        REQUIRE(ui.run_until([&] { return ui.width() < 500.0f; }));
+        ui.frames(20);
+        (void)ui.shot("14_small_start");
+        ui.open(anime());
+        SDL_SetWindowSize(ui.app.window(), 10, 10);
+        REQUIRE(ui.wait_for_picture());
+        ui.move(200, 100);
+        ui.frames(20);
+        (void)ui.shot("15_small");
+        ui.key(SDLK_F1);
+        ui.frames(5);
+        (void)ui.shot("16_small_keys");
+    }
+    PlayerAppConfig config{};
+    config.ui_scale = 1.5f;
+    Driver ui(config);
+    ui.frames(20);
+    (void)ui.shot("17_scale_150");
 }

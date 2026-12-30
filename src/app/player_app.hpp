@@ -1,8 +1,12 @@
 #pragma once
 
+#include "app/commands.hpp"
+#include "app/file_dialog.hpp"
 #include "app/player_session.hpp"
+#include "app/playlist.hpp"
+#include "app/settings.hpp"
 #include "app/telemetry_hud.hpp"
-#include "app/ui/theme.hpp"
+#include "app/ui/player_ui.hpp"
 #include "core/frame_pool.hpp"
 #include "gpu/vulkan_renderer.hpp"
 
@@ -10,9 +14,11 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace koyuki::app {
 
@@ -20,6 +26,8 @@ struct PlayerAppConfig {
     bool force_software_decode{false};
     // Size of the UI, where 1 fits a display at 100 %. 0 follows the display.
     float ui_scale{0.0f};
+    // Where settings are kept. Empty remembers nothing.
+    std::filesystem::path config_dir{};
     // Runs right before the UI of each frame is built. Lets a test feed input.
     std::function<void()> before_ui_frame{};
 };
@@ -35,7 +43,10 @@ public:
 
     // On failure the error message describes the step that failed.
     [[nodiscard]] core::Result<void> initialize(PlayerAppConfig config);
-    void open_file(const std::string& utf8_path);
+    // Plays the first file. Folders stand for the media files in them; a single file brings the
+    // others from its folder along as the playlist.
+    void open_files(const std::vector<std::string>& utf8_paths);
+    void run_command(const Action& action);
 
     // Runs until the user quits.
     void run();
@@ -43,6 +54,9 @@ public:
     bool run_frame();
 
     [[nodiscard]] PlayerSession& session() noexcept { return session_; }
+    [[nodiscard]] const Playlist& playlist() const noexcept { return playlist_; }
+    [[nodiscard]] const Settings& settings() const noexcept { return settings_; }
+    [[nodiscard]] const ui::PlayerUi& ui() const noexcept { return ui_; }
     [[nodiscard]] gpu::VulkanRenderer& renderer() noexcept { return renderer_; }
     [[nodiscard]] SDL_Window* window() const noexcept { return window_.get(); }
 
@@ -62,7 +76,29 @@ private:
 
     void process_event(const SDL_Event& event);
     void handle_key(const SDL_KeyboardEvent& key);
+    void handle_file_drop(const SDL_Event& event);
+    void open_file_dialog(FileDialog::Kind kind);
+    void take_dialog_result();
+
+    // Plays an entry of the playlist. Returns false when it cannot be opened.
+    bool play_item(size_t index);
+    void advance_after_end();
+
+    void load_settings();
+    // Makes the player follow the settings and saves them soon.
+    void apply_settings();
+    void save_settings();
+    void remember_window_size();
+
+    [[nodiscard]] bool is_fullscreen() const noexcept;
     void toggle_fullscreen();
+    void change_speed(double speed);
+    void change_volume(double volume);
+    void show_position();
+    void show_track(const char* kind,
+                    int32_t index,
+                    const std::string& title,
+                    const std::string& language);
     void release_pictures() noexcept;
     void fit_window_to_video();
     void update_display_rate();
@@ -70,6 +106,7 @@ private:
     [[nodiscard]] float ui_scale() const;
     void update_ui_scale();
     void update_title();
+    void allow_screen_saver(bool allow);
     void build_ui(const PlaybackStats& stats);
     static void record_ui(void* vk_command_buffer, void* user_data);
 
@@ -87,7 +124,19 @@ private:
     FrameHandle held_frame_{};
     PlayerSession session_;
     TelemetryHud hud_{};
-    ui::Theme theme_{};
+    ui::PlayerUi ui_{};
+    ActionList actions_{};
+    FileDialog file_dialog_{};
+    std::vector<std::string> dropped_files_{};
+
+    Playlist playlist_{};
+    Settings settings_{};
+    std::string saved_settings_{}; // As in the file, to skip writing the same text again
+    uint64_t save_settings_at_ms_{0}; // 0 while there is nothing to save
+    double speed_{1.0};               // Kept from file to file, but not between runs
+    PlayerState last_state_{PlayerState::Empty};
+    bool screen_saver_allowed_{false};
+
     float applied_ui_scale_{0.0f};
     double ui_ms_{0.0}; // CPU time of building the UI, smoothed
 

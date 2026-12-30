@@ -1,0 +1,41 @@
+#pragma once
+
+#include "app/key_map.hpp"
+#include "app/playback_engine.hpp"
+#include "app/playlist.hpp"
+#include "gpu/vulkan_renderer.hpp"
+
+#include <string>
+#include <string_view>
+
+namespace koyuki::app {
+
+// What the player remembers between runs.
+struct Settings {
+    double volume{1.0};
+    bool muted{false};
+    bool night_mode{false};
+    bool voice_clarity{false};
+
+    gpu::ShaderMode upscaler{gpu::ShaderMode::Off};
+    bool smooth_motion{false};
+    bool hardware_decoding{true};
+
+    bool always_show_controls{false};
+    bool show_remaining_time{false};
+    RepeatMode repeat{RepeatMode::Off};
+    bool shuffle{false};
+
+    // Size of the window while not maximized or fullscreen; 0 until it has been closed once.
+    int window_width{0};
+    int window_height{0};
+    bool window_maximized{false};
+
+    KeyMap keys{};
+};
+
+[[nodiscard]] std::string settings_to_text(const Settings& settings);
+// Lines that are damaged, unknown or out of range leave the default in place.
+[[nodiscard]] Settings settings_from_text(std::string_view text);
+
+} // namespace koyuki::app

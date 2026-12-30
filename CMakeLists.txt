@@ -345,6 +345,21 @@ if(KOYUKI_BUILD_APP)
         src/app/player_session.cpp
         src/app/player_app.hpp
         src/app/player_app.cpp
+        src/app/player_app_commands.cpp
+        src/app/commands.hpp
+        src/app/commands.cpp
+        src/app/key_map.hpp
+        src/app/key_map.cpp
+        src/app/settings.hpp
+        src/app/settings.cpp
+        src/app/text_file.hpp
+        src/app/text_file.cpp
+        src/app/media_files.hpp
+        src/app/media_files.cpp
+        src/app/playlist.hpp
+        src/app/playlist.cpp
+        src/app/file_dialog.hpp
+        src/app/file_dialog.cpp
         src/app/image_writer.hpp
         src/app/image_writer.cpp
         src/app/utf8_path.hpp
@@ -360,6 +375,13 @@ if(KOYUKI_BUILD_APP)
         src/app/ui/vector_path.cpp
         src/app/ui/icons.hpp
         src/app/ui/icons.cpp
+        src/app/ui/widgets.hpp
+        src/app/ui/widgets.cpp
+        src/app/ui/player_ui.hpp
+        src/app/ui/player_ui.cpp
+        src/app/ui/control_bar.cpp
+        src/app/ui/menus.cpp
+        src/app/ui/panels.cpp
     )
     add_library(koyuki::player ALIAS koyuki_player)
     target_link_libraries(koyuki_player
@@ -372,6 +394,7 @@ if(KOYUKI_BUILD_APP)
             koyuki_warnings
     )
 
+    target_compile_definitions(koyuki_player PRIVATE KOYUKI_VERSION="${PROJECT_VERSION}")
     if(UNIX AND NOT APPLE)
         find_package(Fontconfig)
         if(Fontconfig_FOUND)

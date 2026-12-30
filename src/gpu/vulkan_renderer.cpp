@@ -331,6 +331,7 @@ struct VulkanRenderer::Impl {
     bool has_upscaled_curr{false};
     bool has_upscaled_prev{false};
     float sample_aspect{1.0f};
+    VideoView view{};
     decode::PixelFormat active_upload_fmt{decode::PixelFormat::YUV420P8};
     uint32_t video_width{0};
     uint32_t video_height{0};
@@ -827,30 +828,65 @@ struct VulkanRenderer::Impl {
         return core::Result<void>::ok();
     }
 
-    // Where the letterboxed picture lands inside the swapchain, in whole pixels.
+    // The part of the window that pictures and subtitles may use.
+    [[nodiscard]] VkRect2D video_area() const noexcept {
+        VkRect2D area{{0, 0}, swapchain_extent};
+        // Insets that leave next to nothing are ignored.
+        if (view.inset_right + 64u <= area.extent.width) {
+            area.extent.width -= view.inset_right;
+        }
+        const uint64_t vertical = uint64_t{view.inset_top} + view.inset_bottom;
+        if (vertical + 64u <= area.extent.height) {
+            area.offset.y = static_cast<int32_t>(view.inset_top);
+            area.extent.height -= static_cast<uint32_t>(vertical);
+        }
+        return area;
+    }
+
+    // Where the whole picture lands, in whole pixels. Larger than the area when zoomed in.
     [[nodiscard]] VkRect2D video_rect() const noexcept {
-        VkRect2D rect{{0, 0}, swapchain_extent};
-        if (video_width == 0 || video_height == 0 || swapchain_extent.width == 0 ||
-            swapchain_extent.height == 0) {
-            return rect;
+        const VkRect2D area = video_area();
+        if (video_width == 0 || video_height == 0 || area.extent.width == 0 ||
+            area.extent.height == 0) {
+            return area;
         }
-        const double win_w = swapchain_extent.width;
-        const double win_h = swapchain_extent.height;
-        const double vid_aspect = static_cast<double>(video_width) *
-                                  static_cast<double>(sample_aspect) /
-                                  static_cast<double>(video_height);
-        if (win_w / win_h > vid_aspect) {
-            rect.extent.width = std::clamp(static_cast<uint32_t>(win_h * vid_aspect + 0.5),
-                                           1u,
-                                           swapchain_extent.width);
-        } else {
-            rect.extent.height = std::clamp(static_cast<uint32_t>(win_w / vid_aspect + 0.5),
-                                            1u,
-                                            swapchain_extent.height);
-        }
-        rect.offset.x = static_cast<int32_t>((swapchain_extent.width - rect.extent.width) / 2);
-        rect.offset.y = static_cast<int32_t>((swapchain_extent.height - rect.extent.height) / 2);
+        const double area_w = area.extent.width;
+        const double area_h = area.extent.height;
+        const double aspect = view.aspect > 0.0
+                                  ? view.aspect
+                                  : static_cast<double>(video_width) *
+                                        static_cast<double>(sample_aspect) /
+                                        static_cast<double>(video_height);
+        const double height = std::min(area_h, area_w / aspect) * view.zoom;
+        const auto whole = [](double length) {
+            return static_cast<uint32_t>(std::clamp(length + 0.5, 1.0, 65536.0));
+        };
+        VkRect2D rect{};
+        rect.extent = {whole(height * aspect), whole(height)};
+        rect.offset.x =
+            area.offset.x + (static_cast<int32_t>(area.extent.width) -
+                             static_cast<int32_t>(rect.extent.width)) / 2;
+        rect.offset.y =
+            area.offset.y + (static_cast<int32_t>(area.extent.height) -
+                             static_cast<int32_t>(rect.extent.height)) / 2;
         return rect;
+    }
+
+    // The visible part of the picture. Subtitles stay inside it, so zooming never cuts them off.
+    [[nodiscard]] VkRect2D subtitle_rect() const noexcept {
+        const VkRect2D area = video_area();
+        const VkRect2D picture = video_rect();
+        const auto overlap = [](int32_t a, uint32_t a_size, int32_t b, uint32_t b_size) {
+            const int32_t start = std::max(a, b);
+            const int32_t end =
+                std::min(a + static_cast<int32_t>(a_size), b + static_cast<int32_t>(b_size));
+            return std::pair{start, static_cast<uint32_t>(std::max(end - start, 0))};
+        };
+        const auto [x, width] =
+            overlap(area.offset.x, area.extent.width, picture.offset.x, picture.extent.width);
+        const auto [y, height] =
+            overlap(area.offset.y, area.extent.height, picture.offset.y, picture.extent.height);
+        return {{x, y}, {width, height}};
     }
 
     static void cmd_copy_to_buffer(VkCommandBuffer cmd,
@@ -2190,6 +2226,14 @@ void VulkanRenderer::clear_picture() noexcept {
     impl_->uploaded_sub_generation = UINT64_MAX; // The next file counts from zero again.
 }
 
+void VulkanRenderer::set_video_view(const VideoView& view) noexcept {
+    if (impl_) {
+        impl_->view = view;
+        impl_->view.zoom = std::clamp(view.zoom, 0.1, 10.0);
+        impl_->view.aspect = view.aspect > 0.0 ? std::clamp(view.aspect, 0.1, 10.0) : 0.0;
+    }
+}
+
 void VulkanRenderer::set_shader_mode(ShaderMode mode) noexcept {
     if (impl_) {
         impl_->shader_mode = mode;
@@ -2294,7 +2338,14 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
         if (comp_res.is_err()) {
             record_error = comp_res.error();
         } else if (impl_->shader_mode != ShaderMode::Off) {
-            const VkExtent2D shown = impl_->video_rect().extent;
+            // Pixels outside the window are not worth computing.
+            const VkExtent2D full = impl_->video_rect().extent;
+            const double limit =
+                std::min({1.0,
+                          static_cast<double>(impl_->swapchain_extent.width) / full.width,
+                          static_cast<double>(impl_->swapchain_extent.height) / full.height});
+            const VkExtent2D shown{static_cast<uint32_t>(full.width * limit + 0.5),
+                                   static_cast<uint32_t>(full.height * limit + 0.5)};
             const bool upscale = impl_->shader_mode == ShaderMode::AnimeUpscale;
             const uint32_t up_w =
                 upscale ? std::max(impl_->video_width, shown.width) : impl_->video_width;
@@ -2352,7 +2403,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(fs.cmd, 0, 1, &viewport);
 
-    VkRect2D scissor{{0, 0}, impl_->swapchain_extent};
+    const VkRect2D scissor = impl_->video_area();
     vkCmdSetScissor(fs.cmd, 0, 1, &scissor);
 
     const bool use_upscaled =
@@ -2439,7 +2490,7 @@ core::Result<void> VulkanRenderer::render_frame(const decode::VideoFrame* frame,
                                 nullptr);
 
         // Script coordinates are relative to the picture, not to the black bars around it.
-        const VkRect2D rect = impl_->video_rect();
+        const VkRect2D rect = impl_->subtitle_rect();
         VkViewport sub_viewport{};
         sub_viewport.x = static_cast<float>(rect.offset.x);
         sub_viewport.y = static_cast<float>(rect.offset.y);
@@ -2732,11 +2783,11 @@ bool VulkanRenderer::d3d11_interop_supported() const noexcept {
 }
 
 uint32_t VulkanRenderer::video_area_width() const noexcept {
-    return impl_ ? impl_->video_rect().extent.width : 0;
+    return impl_ ? impl_->subtitle_rect().extent.width : 0;
 }
 
 uint32_t VulkanRenderer::video_area_height() const noexcept {
-    return impl_ ? impl_->video_rect().extent.height : 0;
+    return impl_ ? impl_->subtitle_rect().extent.height : 0;
 }
 
 uint32_t VulkanRenderer::swapchain_width() const noexcept {

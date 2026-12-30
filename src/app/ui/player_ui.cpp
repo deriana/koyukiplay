@@ -1,0 +1,238 @@
+#include "app/ui/player_ui.hpp"
+
+#include "app/ui/icons.hpp"
+#include "app/ui/widgets.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace koyuki::app::ui {
+
+namespace {
+
+constexpr double kHideAfterSeconds = 2.5;
+constexpr double kMessageSeconds = 1.6;
+constexpr float kFadeInPerSecond = 8.0f;
+constexpr float kFadeOutPerSecond = 4.0f;
+
+} // namespace
+
+int64_t UiView::elapsed_ns() const noexcept {
+    return std::max<int64_t>(0, stats.position_ns - std::max<int64_t>(0, start_ns()));
+}
+
+void PlayerUi::draw(const UiView& view, ActionList& actions) {
+    if (close_popups_) {
+        close_popups_ = false;
+        ImGui::ClosePopupToLevel(0, true);
+    }
+    update_visibility(view);
+    handle_video_mouse(view, actions);
+
+    insets_ = {};
+    const bool picture = view.has_media() && view.session.media_info().width > 0;
+    if (!picture) {
+        draw_start_screen(view, actions);
+    }
+    if (alpha_ > 0.0f) {
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha_);
+        draw_menu_bar(view, actions);
+        draw_control_bar(view, actions);
+        ImGui::PopStyleVar();
+    }
+    draw_context_menu(view, actions);
+    draw_panel(view, actions);
+    draw_message();
+}
+
+void PlayerUi::update_visibility(const UiView& view) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const double now = ImGui::GetTime();
+    const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
+    if (moved || io.MouseWheel != 0.0f || ImGui::IsAnyMouseDown()) {
+        last_activity_ = now;
+    }
+
+    const bool busy = io.WantCaptureMouse || scrubbing_ || panel_ != Panel::None ||
+                      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    const bool show = view.state != PlayerState::Playing || view.settings.always_show_controls ||
+                      busy || now - last_activity_ < kHideAfterSeconds;
+    alpha_ = show ? std::min(1.0f, alpha_ + io.DeltaTime * kFadeInPerSecond)
+                  : std::max(0.0f, alpha_ - io.DeltaTime * kFadeOutPerSecond);
+    if (!show) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    }
+}
+
+void PlayerUi::handle_video_mouse(const UiView& view, ActionList& actions) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantCaptureMouse) {
+        return;
+    }
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.has_media()) {
+        // The first click already acts, so nothing waits to see whether a second one follows. A
+        // double click takes it back and changes the window instead.
+        actions.push_back({Command::PlayPause});
+    }
+    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        actions.push_back({Command::ToggleFullscreen});
+    }
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        ImGui::OpenPopup("##context");
+    }
+    if (io.MouseWheel != 0.0f) {
+        actions.push_back({Command::ChangeVolume, static_cast<double>(io.MouseWheel) * 0.05});
+    }
+}
+
+bool PlayerUi::close_top() {
+    if (ImGui::GetCurrentContext()->OpenPopupStack.Size > 0) {
+        close_popups_ = true;
+        return true;
+    }
+    if (panel_ != Panel::None) {
+        panel_ = Panel::None;
+        return true;
+    }
+    return false;
+}
+
+void PlayerUi::show_message(std::string_view text) {
+    size_t length = std::min(text.size(), message_.size() - 1);
+    // Never cut a character in half.
+    while (length > 0 && length < text.size() && (text[length] & 0xC0) == 0x80) {
+        --length;
+    }
+    std::memcpy(message_.data(), text.data(), length);
+    message_[length] = '\0';
+    message_until_ = ImGui::GetTime() + kMessageSeconds;
+}
+
+void PlayerUi::draw_message() {
+    const double left = message_until_ - ImGui::GetTime();
+    if (left <= 0.0) {
+        return;
+    }
+    const auto alpha = static_cast<float>(std::min(1.0, left * 5.0));
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(viewport.WorkPos.x + viewport.WorkSize.x * 0.5f,
+                                   viewport.WorkPos.y + px(20.0f)),
+                            ImGuiCond_Always,
+                            ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(viewport.WorkSize.x * 0.9f, viewport.WorkSize.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, px(18.0f, 9.0f));
+    ImGui::Begin("##message",
+                 nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_NoMove);
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    ImGui::TextUnformatted(message_.data());
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
+void PlayerUi::draw_start_screen(const UiView& view, ActionList& actions) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    draw_backdrop(*ImGui::GetBackgroundDrawList(),
+                  viewport.Pos,
+                  ImVec2(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y));
+
+    const bool failed = view.state == PlayerState::Failed;
+    const bool sound_only = view.has_media();
+    // The bars cover about this much at the top and bottom.
+    const float top = px(36.0f);
+    const float room = viewport.Size.y - top - px(112.0f);
+    const float logo = std::min(px(140.0f), room - px(170.0f));
+
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport.Pos.x + viewport.Size.x * 0.5f, viewport.Pos.y + top + room * 0.5f),
+        ImGuiCond_Always,
+        ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(viewport.Size.x, px(620.0f)), 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##start",
+                 nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_AlwaysAutoResize |
+                     (sound_only ? ImGuiWindowFlags_NoInputs : 0));
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float text_width = std::min(width, px(460.0f));
+
+    if (logo > px(40.0f)) {
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        draw_logo(*ImGui::GetWindowDrawList(),
+                  ImVec2(cursor.x + (width - logo) * 0.5f, cursor.y),
+                  logo);
+        ImGui::Dummy(ImVec2(width, logo + px(10.0f)));
+    }
+
+    const char* title = "KoyukiPlay";
+    const char* text = "Drop a video here, or open one";
+    if (failed) {
+        title = "This file cannot be played";
+        text = view.session.error_message().c_str();
+    } else if (sound_only) {
+        title = view.session.filename().c_str();
+        text = "";
+    }
+    ImGui::PushFont(theme_.heading_font(), failed || sound_only ? 24.0f : 32.0f);
+    centered_text(title, color::kText, failed || sound_only ? text_width : 0.0f);
+    ImGui::PopFont();
+    if (failed) {
+        centered_text(view.session.filename().c_str(), color::kDim, text_width);
+    }
+    if (text[0] != '\0') {
+        centered_text(text, color::kDim, text_width);
+    }
+
+    if (!sound_only) {
+        ImGui::Dummy(px(0.0f, 4.0f));
+        const float button = ImGui::CalcTextSize("Open file").x + px(44.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - button) * 0.5f);
+        if (accent_button("Open file")) {
+            actions.push_back({Command::OpenFile});
+        }
+        if (room > px(300.0f)) {
+            ImGui::Dummy(px(0.0f, 10.0f));
+            struct Hint {
+                Command command;
+                const char* text;
+            };
+            constexpr std::array<Hint, 4> kHints = {{
+                {Command::OpenFile, "Open"},
+                {Command::PlayPause, "Play / pause"},
+                {Command::ToggleFullscreen, "Fullscreen"},
+                {Command::ShowKeys, "All keys"},
+            }};
+            ImGui::PushFont(nullptr, kSmallTextSize);
+            const float gap = px(22.0f);
+            const float inner = px(7.0f);
+            float total = -gap;
+            for (const Hint& hint : kHints) {
+                total += ImGui::CalcTextSize(view.key(hint.command)).x + inner +
+                         ImGui::CalcTextSize(hint.text).x + gap;
+            }
+            if (total < width) {
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - total) * 0.5f);
+                for (const Hint& hint : kHints) {
+                    ImGui::TextUnformatted(view.key(hint.command));
+                    ImGui::SameLine(0.0f, inner);
+                    ImGui::TextDisabled("%s", hint.text);
+                    ImGui::SameLine(0.0f, gap);
+                }
+                ImGui::NewLine();
+            }
+            ImGui::PopFont();
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+} // namespace koyuki::app::ui

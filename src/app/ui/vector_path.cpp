@@ -186,13 +186,14 @@ void VectorPath::stroke(
         for (const ImVec2& p : shape.points) {
             list.PathLineTo(ImVec2(origin.x + p.x * scale, origin.y + p.y * scale));
         }
+        list.PathStroke(color, width, shape.closed ? ImDrawFlags_Closed : ImDrawFlags_None);
+        // Round ends. Only now, because circles use the same path buffer.
         if (!shape.closed && !shape.points.empty()) {
             for (const ImVec2& p : {shape.points.front(), shape.points.back()}) {
                 list.AddCircleFilled(
                     ImVec2(origin.x + p.x * scale, origin.y + p.y * scale), width * 0.5f, color);
             }
         }
-        list.PathStroke(color, width, shape.closed ? ImDrawFlags_Closed : ImDrawFlags_None);
     }
 }
 

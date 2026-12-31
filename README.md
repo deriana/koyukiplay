@@ -2,7 +2,7 @@
 
 # KoyukiPlay (`koyukiplay`)
 
-A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, designed for local high-bit-depth movies, anime, and lossless audio (MKV/MP4/FLAC, 8/10-bit H.264/HEVC/AV1, HDR10/HLG, Hi10P fallback, complex ASS/SSA & SRT subtitles, optional GPU CAS & Anime upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., `nahiwatch`).
+A lightweight, cross-platform (**Windows & Linux**) native media playback and real-time SIMD audio DSP engine written in **Modern C++20**, designed for local high-bit-depth movies, anime, and lossless audio (MKV/MP4/FLAC, 8/10-bit H.264/HEVC/AV1, HDR10/HLG, Hi10P fallback, complex ASS/SSA & SRT subtitles, optional GPU CAS & Anime upscaling) with a stable C-ABI (`koyuki_*`) for embedding (e.g., [KoyukiWatch](https://github.com/deriana/koyukiwatch)).
 
 See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture, invariants, and phased roadmap.
 
@@ -137,3 +137,13 @@ cpack --config build/windows-msvc-release/CPackConfig.cmake -B build/package
 - `src/` — Engine modules (`core`, `demux`, `decode`, `sync`, `gpu`, `audio`, `dsp`, `subtitles`, `c_api`, `app`)
 - `examples/nahiwatch_rust_ffi/` — Minimal safe Rust FFI integration example
 - `tests/` & `benchmarks/` — Catch2 unit/integration tests and SIMD throughput benchmark
+
+## Koyuki Ecosystem
+
+| Project | Description |
+| --- | --- |
+| **[Koyuki Shell](https://github.com/deriana/koyukishell)** | Hyprland desktop shell built with Quickshell |
+| **[KoyukiPlay](https://github.com/deriana/koyukiplay)** | Native C++20 media playback & SIMD audio DSP engine *(this repo)* |
+| **[KoyukiWatch](https://github.com/deriana/koyukiwatch)** | Local & multi-source desktop media app for anime, movies & music |
+| **[KoyukiPet](https://github.com/deriana/koyukipet)** | Live2D AI desktop companion |
+| **[KoyukiStudy](https://github.com/deriana/koyukistudy-fe)** · **[API](https://github.com/deriana/koyukistudy-be)** | Offline-first JLPT Japanese study app with Live2D AI sensei & VOICEVOX |

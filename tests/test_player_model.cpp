@@ -267,17 +267,22 @@ TEST_CASE("Files continue where they were left, but not at their ends", "[player
     REQUIRE(resume_position_ns(kEpisode - 60 * kSec, kEpisode) == 0);
     REQUIRE(resume_position_ns(600 * kSec, 0) == 0);
 
+#if defined(_WIN32)
+    const std::string long_path = "C:\\雪\\a.mkv";
+#else
+    const std::string long_path = "/雪/a.mkv";
+#endif
     History history;
-    history.remember("C:\\雪\\a.mkv", 100 * kSec, kEpisode);
+    history.remember(long_path, 100 * kSec, kEpisode);
     history.remember("b.mkv", 200 * kSec, kEpisode);
-    history.remember("C:\\雪\\a.mkv", 300 * kSec, kEpisode);
+    history.remember(long_path, 300 * kSec, kEpisode);
     history.remember("two\nlines.mkv", 300 * kSec, kEpisode);
     REQUIRE(history.entries().size() == 2);
     REQUIRE(history.entries()[0].name == "a.mkv");
 
     const History read = History::from_text(history.to_text());
     REQUIRE(read.entries().size() == 2);
-    REQUIRE(read.position_ns("C:\\雪\\a.mkv") == 300 * kSec);
+    REQUIRE(read.position_ns(long_path) == 300 * kSec);
     REQUIRE(read.position_ns("b.mkv") == 200 * kSec);
     REQUIRE(read.position_ns("unknown") == 0);
 

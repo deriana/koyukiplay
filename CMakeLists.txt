@@ -215,6 +215,8 @@ target_link_libraries(koyuki_engine
 )
 if(WIN32)
     target_link_libraries(koyuki_engine PRIVATE d3d11 dxgi)
+else()
+    target_link_libraries(koyuki_engine PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 function(koyuki_copy_runtime_dlls target_name)

@@ -26,6 +26,8 @@ extern "C" {
 #pragma warning(pop)
 #endif
 }
+#elif defined(__linux__)
+#include <dlfcn.h>
 #endif
 
 namespace koyuki::decode {
@@ -41,6 +43,20 @@ struct AVBufferRefDeleter {
 };
 
 using AVBufferRefPtr = std::unique_ptr<AVBufferRef, AVBufferRefDeleter>;
+
+#if defined(__linux__)
+// Some builds of FFmpeg load these when they are first used, and end the program if one is missing.
+[[nodiscard]] bool has_vaapi_libraries() noexcept {
+    for (const char* name : {"libdrm.so.2", "libva.so.2", "libva-drm.so.2"}) {
+        void* library = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+        if (library == nullptr) {
+            return false;
+        }
+        dlclose(library);
+    }
+    return true;
+}
+#endif
 
 #if defined(_WIN32)
 struct SharedSurfaceSlot {
@@ -185,8 +201,16 @@ core::Result<void> HwContext::initialize() {
     return core::Result<void>::ok();
 
 #elif defined(__linux__)
+    if (!has_vaapi_libraries()) {
+        return core::Error{core::ErrorCode::Unsupported, "The VA-API libraries are not installed"};
+    }
+    AVDictionary* options = nullptr;
+    // Through X11 it would need yet another library.
+    av_dict_set(&options, "connection_type", "drm", 0);
     AVBufferRef* raw_ref = nullptr;
-    const int ret = av_hwdevice_ctx_create(&raw_ref, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0);
+    const int ret =
+        av_hwdevice_ctx_create(&raw_ref, AV_HWDEVICE_TYPE_VAAPI, nullptr, options, 0);
+    av_dict_free(&options);
     if (ret < 0 || raw_ref == nullptr) {
         return demux::ffmpeg_error(ret, "av_hwdevice_ctx_create(VAAPI) failed");
     }

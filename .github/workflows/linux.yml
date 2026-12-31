@@ -65,21 +65,29 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-clang-release -LE ui -j2
 
       - name: Test the window
+        if: success() || failure()
         run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-clang-release -L ui
 
       - name: Pack
+        if: success() || failure()
         run: bash packaging/linux/build_appimage.sh build/linux-clang-release "$FFMPEG_ROOT"
 
       - name: Start the AppImage
         run: |
           unset LD_LIBRARY_PATH
           export VIDEO=$PWD/tests/media/phase3_anime_chapters_dual_ass.mkv
-          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
-            build/package/KoyukiPlay-*.AppImage "$VIDEO" & player=$!
-            sleep 5
-            kill -0 $player
-            import -window root build/package/started.png
-            kill $player'
+          start() {
+            xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+              build/package/KoyukiPlay-*.AppImage "$VIDEO" & player=$!
+              sleep 5
+              kill -0 $player
+              import -window root "$0"
+              kill $player' "build/package/$1.png"
+          }
+          start started
+          # Once more with the libraries for hardware decoding, which are not there at first
+          sudo apt-get install -y --no-install-recommends libva2 libva-drm2 libva-x11-2
+          start started_with_libva
 
       - name: Keep the AppImage
         uses: actions/upload-artifact@v4
@@ -95,5 +103,5 @@ jobs:
           name: pictures
           path: |
             build/linux-clang-release/tests/ui_shots
-            build/package/started.png
+            build/package/*.png
           if-no-files-found: ignore

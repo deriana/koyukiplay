@@ -895,3 +895,43 @@ TEST_CASE("Long names in the playlist keep the number of the episode", "[ui]") {
     ui.frames(10);
     (void)ui.shot("39_playlist_long_names");
 }
+
+#if defined(_WIN32)
+TEST_CASE("Leaving fullscreen brings back a maximized window without a detour", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("sync.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    SDL_Window* window = ui.app.window();
+    const auto has = [&](SDL_WindowFlags flag) { return (SDL_GetWindowFlags(window) & flag) != 0; };
+    const auto rect = [&] {
+        SDL_Rect result{};
+        SDL_GetWindowPosition(window, &result.x, &result.y);
+        SDL_GetWindowSize(window, &result.w, &result.h);
+        return result;
+    };
+    const auto same = [](const SDL_Rect& a, const SDL_Rect& b) { return SDL_RectsEqual(&a, &b); };
+    const SDL_Rect restored = rect();
+    REQUIRE(SDL_MaximizeWindow(window));
+    REQUIRE(ui.run_until([&] { return has(SDL_WINDOW_MAXIMIZED); }));
+    ui.frames(5);
+    const SDL_Rect maximized = rect();
+    REQUIRE(maximized.w > restored.w);
+
+    for (int i = 0; i < 2; ++i) {
+        ui.key(SDLK_F);
+        REQUIRE(ui.run_until([&] { return has(SDL_WINDOW_FULLSCREEN); }));
+        ui.frames(5);
+        ui.key(SDLK_F);
+        REQUIRE_FALSE(has(SDL_WINDOW_FULLSCREEN));
+        REQUIRE(has(SDL_WINDOW_MAXIMIZED));
+        REQUIRE(same(rect(), maximized));
+        REQUIRE(ui.app.renderer().swapchain_width() == static_cast<uint32_t>(maximized.w));
+    }
+    REQUIRE(SDL_RestoreWindow(window));
+    REQUIRE(ui.run_until([&] { return !has(SDL_WINDOW_MAXIMIZED); }));
+    ui.frames(5);
+    REQUIRE(same(rect(), restored));
+}
+#endif

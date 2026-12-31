@@ -367,6 +367,8 @@ if(KOYUKI_BUILD_APP)
         src/app/thumbnailer.cpp
         src/app/screenshot.hpp
         src/app/screenshot.cpp
+        src/app/fullscreen_switch.hpp
+        src/app/fullscreen_switch.cpp
         src/app/file_types.hpp
         src/app/file_types.cpp
         src/app/file_dialog.hpp
@@ -409,6 +411,9 @@ if(KOYUKI_BUILD_APP)
     )
 
     target_compile_definitions(koyuki_player PRIVATE KOYUKI_VERSION="${PROJECT_VERSION}")
+    if(WIN32)
+        target_link_libraries(koyuki_player PRIVATE comctl32 dwmapi)
+    endif()
     if(UNIX AND NOT APPLE)
         find_package(Fontconfig)
         if(Fontconfig_FOUND)

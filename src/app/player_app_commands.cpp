@@ -2,6 +2,7 @@
 #include "app/player_app.hpp"
 
 #include "app/file_types.hpp"
+#include "app/fullscreen_switch.hpp"
 #include "app/image_writer.hpp"
 #include "app/media_files.hpp"
 #include "app/screenshot.hpp"
@@ -65,7 +66,11 @@ struct MessageText {
     char text[200]{};
 
     template <typename... Args> explicit MessageText(const char* format, Args... args) noexcept {
-        (void)std::snprintf(text, sizeof(text), format, args...);
+        if constexpr (sizeof...(Args) == 0) {
+            (void)std::snprintf(text, sizeof(text), "%s", format);
+        } else {
+            (void)std::snprintf(text, sizeof(text), format, args...);
+        }
     }
     operator std::string_view() const noexcept { return text; }
 };
@@ -871,7 +876,11 @@ bool PlayerApp::is_fullscreen() const noexcept {
 }
 
 void PlayerApp::toggle_fullscreen() {
-    SDL_SetWindowFullscreen(window_.get(), !is_fullscreen());
+    const bool leaving = is_fullscreen();
+    {
+        const FullscreenSwitch quiet(window_.get(), leaving && settings_.window_maximized);
+        SDL_SetWindowFullscreen(window_.get(), !leaving);
+    }
     renderer_.notify_resize(0, 0);
 }
 

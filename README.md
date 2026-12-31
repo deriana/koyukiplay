@@ -41,11 +41,12 @@ Start `koyukiplay.exe` and drop a video, a folder, or a subtitle file into the w
 
 | Input | Action |
 | --- | --- |
-| Click, `Space` | Play / pause |
+| `Space` | Play / pause |
 | Double click, `F` | Fullscreen |
 | Right click | Menu |
 | Wheel, `Up` / `Down`, `M` | Volume, mute |
-| `Left` / `Right` | Seek ±5 s (`Shift` ±1 s, `Ctrl` previous / next file) |
+| `Left` / `Right` | Seek ±5 s (`Shift` ±1 s, `Ctrl` ±1 min) |
+| `Ctrl+Shift` with `Left` / `Right` | Previous / next file |
 | `PgUp` / `PgDn` | Next / previous chapter |
 | `,` / `.` | Previous / next picture |
 | `B` | Mark the start, then the end, of a section to repeat |

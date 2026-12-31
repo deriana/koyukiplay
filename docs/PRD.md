@@ -38,10 +38,10 @@ Pengguna yang rutin mengunduh dan menonton **anime serta film lokal** (MKV, HEVC
 Mengikuti karakter **`koyukishell`** (monokrom bersih, cepat, ramah tiling WM seperti Hyprland maupun Windows desktop):
 - **Kanvas bersih:** Bar bawah dan menu atas muncul saat mouse bergerak dan hilang setelah 2,5 detik. **View > Always show controls** membuatnya selalu terlihat, dan video lalu berada di antara keduanya. Bilah judul tetap milik sistem operasi.
 - **Menu atas dan klik kanan** berisi hal yang sama: Media, Playback, Audio, Video, Subtitle, Tools, View, Help.
-- **Mouse:** klik video untuk play / pause, klik dua kali untuk fullscreen, scroll untuk volume (`Ctrl`+scroll untuk zoom), seret file atau folder ke jendela untuk membuka.
+- **Mouse:** klik dua kali untuk fullscreen (satu klik tidak menjeda), scroll untuk volume (`Ctrl`+scroll untuk zoom), seret file atau folder ke jendela untuk membuka.
 - **Keyboard:** semua tombol bisa diganti di Settings > Keys; `F1` menampilkan daftarnya. Bawaan:
   - `Space`: Play / Pause; `Home`: dari awal
-  - `←` / `→`: Seek ±5 detik (`Shift` untuk ±1 detik, `Ctrl` untuk file sebelumnya / berikutnya)
+  - `←` / `→`: Seek ±5 detik (`Shift` untuk ±1 detik, `Ctrl` untuk ±1 menit, `Ctrl+Shift` untuk file sebelumnya / berikutnya)
   - `,` / `.`: mundur / maju satu gambar; `B`: tandai awal dan akhir bagian yang diulang (A-B)
   - `↑` / `↓`: Volume ±5% (0-125%); `M`: Mute
   - `Ctrl+O`: Buka file; `Ctrl+Shift+O`: Muat subtitle; `L`: Playlist; `Ctrl+P`: Settings

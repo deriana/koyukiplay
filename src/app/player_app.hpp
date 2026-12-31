@@ -109,6 +109,7 @@ private:
     void change_subtitle_delay(int64_t delay_ns);
     void change_zoom(double zoom);
     void mark_repeat();
+    void seek_by(int64_t delta_ns);
     void take_screenshot();
     void report_screenshot();
     [[nodiscard]] std::filesystem::path screenshot_folder() const;

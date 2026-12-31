@@ -265,8 +265,14 @@ TEST_CASE("Mouse and buttons control playback", "[ui]") {
     REQUIRE(ui.wait_for_picture());
     auto& session = ui.app.session();
 
-    // Click on the picture and on the main button
+    // A click on the picture leaves playback alone, the main button does not.
     ui.click(500, 300);
+    ui.frames(5);
+    REQUIRE(session.state() == PlayerState::Playing);
+    ui.click(41, ui.buttons_y());
+    REQUIRE(session.state() == PlayerState::Paused);
+    ui.click(500, 300);
+    ui.frames(5);
     REQUIRE(session.state() == PlayerState::Paused);
     ui.click(41, ui.buttons_y());
     REQUIRE(session.state() == PlayerState::Playing);
@@ -414,7 +420,7 @@ TEST_CASE("The next episode follows by itself", "[ui]") {
         REQUIRE(ui.run_until([&] { return ui.app.session().state() == PlayerState::Ended; }, 8000));
         ui.frames(10);
         (void)ui.shot("12_ended");
-        ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+        ui.key(SDLK_LEFT, SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT);
         REQUIRE(ui.app.session().filename() == "雪の日 第9話.mkv");
     }
     std::filesystem::remove_all(series);
@@ -790,4 +796,30 @@ TEST_CASE("The statistics show what the interface costs", "[ui]") {
     ui.key(SDLK_P, SDL_KMOD_LCTRL);
     ui.frames(120);
     (void)ui.shot("37_statistics");
+}
+
+TEST_CASE("Ctrl with an arrow skips one minute", "[ui]") {
+    REQUIRE_MEDIA("long.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("long.mkv")); // 200 seconds
+    REQUIRE(ui.wait_for_picture());
+    ui.key(SDLK_SPACE);
+    const double start = ui.position_s();
+    const auto reaches = [&](double seconds) {
+        return ui.run_until([&] { return std::abs(ui.position_s() - seconds) < 0.5; });
+    };
+    ui.key(SDLK_RIGHT, SDL_KMOD_LCTRL);
+    REQUIRE(reaches(start + 60.0));
+    // Twice in a row, without waiting for the first
+    ui.key(SDLK_RIGHT, SDL_KMOD_LCTRL);
+    ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+    ui.key(SDLK_RIGHT, SDL_KMOD_LCTRL);
+    REQUIRE(reaches(start + 120.0));
+    ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+    ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+    ui.key(SDLK_LEFT, SDL_KMOD_LCTRL);
+    REQUIRE(reaches(0.0)); // Not before the start
+    REQUIRE(ui.app.session().filename() == "long.mkv");
+    REQUIRE(ui.app.session().state() == PlayerState::Paused);
 }

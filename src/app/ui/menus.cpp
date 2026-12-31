@@ -136,6 +136,8 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
         ImGui::Separator();
         command_item(view, actions, Command::SeekBackward, media);
         command_item(view, actions, Command::SeekForward, media);
+        command_item(view, actions, Command::SeekBackwardLong, media);
+        command_item(view, actions, Command::SeekForwardLong, media);
         const bool picture = media && view.session.media_info().width > 0;
         command_item(view, actions, Command::StepBackward, picture);
         command_item(view, actions, Command::StepForward, picture);

@@ -452,17 +452,23 @@ void PlayerApp::run_command(const Action& action) {
             show_position();
             break;
         case Command::SeekBackward:
-        case Command::SeekForward:
-        case Command::SeekBackwardShort:
-        case Command::SeekForwardShort: {
-            const bool brief = action.command == Command::SeekBackwardShort ||
-                               action.command == Command::SeekForwardShort;
-            const bool back = action.command == Command::SeekBackward ||
-                              action.command == Command::SeekBackwardShort;
-            session_.seek_relative_ns((brief ? 1 : 5) * (back ? -kNsPerSec : kNsPerSec));
-            show_position();
+            seek_by(-5 * kNsPerSec);
             break;
-        }
+        case Command::SeekForward:
+            seek_by(5 * kNsPerSec);
+            break;
+        case Command::SeekBackwardShort:
+            seek_by(-kNsPerSec);
+            break;
+        case Command::SeekForwardShort:
+            seek_by(kNsPerSec);
+            break;
+        case Command::SeekBackwardLong:
+            seek_by(-60 * kNsPerSec);
+            break;
+        case Command::SeekForwardLong:
+            seek_by(60 * kNsPerSec);
+            break;
         case Command::PreviousChapter:
         case Command::NextChapter: {
             const bool next = action.command == Command::NextChapter;
@@ -833,6 +839,11 @@ void PlayerApp::report_screenshot() {
     const std::string name = screenshot_.get();
     ui_.show_message(name.empty() ? MessageText("The screenshot could not be saved")
                                   : MessageText("Saved %s", name.c_str()));
+}
+
+void PlayerApp::seek_by(int64_t delta_ns) {
+    session_.seek_relative_ns(delta_ns);
+    show_position();
 }
 
 void PlayerApp::show_position() {

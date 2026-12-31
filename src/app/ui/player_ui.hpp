@@ -102,7 +102,7 @@ public:
 
 private:
     void update_visibility(const UiView& view);
-    void handle_video_mouse(const UiView& view, ActionList& actions);
+    void handle_video_mouse(ActionList& actions);
     void draw_start_screen(const UiView& view, ActionList& actions);
     void draw_recent_files(const UiView& view, ActionList& actions, size_t count);
     void draw_message();

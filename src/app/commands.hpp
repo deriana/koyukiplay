@@ -22,6 +22,8 @@ enum class Command : uint8_t {
     SeekForward,
     SeekBackwardShort,
     SeekForwardShort,
+    SeekBackwardLong,
+    SeekForwardLong,
     PreviousChapter,
     NextChapter,
     StepBackward,

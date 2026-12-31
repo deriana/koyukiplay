@@ -42,7 +42,7 @@ Tombol utama memakai bentuk logo: tiga sudut bulat dan satu sudut kiri bawah yan
 
 | Input | Aksi |
 | --- | --- |
-| Klik video / `Space` | Play / pause |
+| `Space` | Play / pause |
 | Klik dua kali / `F` | Fullscreen |
 | Klik kanan | Menu yang sama dengan menu atas |
 | Scroll / `↑` `↓` | Volume ±5% |
@@ -135,6 +135,7 @@ PRD §2 sudah ditambah menu atas, volume, kontrol mouse, dan pilihan "Always sho
 
 - Bagian layar ada di `control_bar.cpp`, `menus.cpp`, `playlist_panel.cpp`, `panels.cpp`, dan `settings_panel.cpp`, semuanya milik satu kelas `PlayerUi`, bukan satu kelas per bagian.
 - Tombol di bar bawah berpindah file, bukan chapter. Chapter ada di menu Playback dan di `PgUp` / `PgDn`.
+- Satu klik di video tidak menjeda; hanya `Space` dan tombol play. `Ctrl` dengan `←` `→` melompat satu menit.
 - Setelah Stop, Play melanjutkan dari posisi terakhir; `Home` memutar dari awal.
 - "Open with" tidak didaftarkan diam-diam: pengguna menekan tombolnya di Settings > General, dan bisa menghapusnya lagi di sana.
 - Gambar kecil di seek bar berasal dari keyframe terdekat sebelum titik itu, jadi bisa meleset beberapa detik.

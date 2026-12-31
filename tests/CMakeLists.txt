@@ -140,6 +140,8 @@ if(KOYUKI_FFMPEG_EXECUTABLE)
         -itsoffset 6 -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=2 ${_video} ${_audio})
     koyuki_regression_media(video_only.mkv
         -f lavfi -i testsrc2=s=320x180:r=25:d=5 -vf setsar=4/3 ${_video})
+    koyuki_regression_media(long.mkv
+        -f lavfi -i testsrc2=s=160x90:r=5:d=200 -c:v mpeg4 -g 10 -q:v 8)
     koyuki_regression_media(movtext.mp4
         -f lavfi -i testsrc2=s=320x180:r=25:d=5
         -f lavfi -i aevalsrc=t/20:c=stereo:s=48000:d=5

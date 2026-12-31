@@ -28,7 +28,7 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
         ImGui::ClosePopupToLevel(0, true);
     }
     update_visibility(view);
-    handle_video_mouse(view, actions);
+    handle_video_mouse(actions);
 
     insets_ = {};
     draw_playlist(view, actions);
@@ -66,15 +66,10 @@ void PlayerUi::update_visibility(const UiView& view) {
     }
 }
 
-void PlayerUi::handle_video_mouse(const UiView& view, ActionList& actions) {
+void PlayerUi::handle_video_mouse(ActionList& actions) {
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureMouse) {
         return;
-    }
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.has_media()) {
-        // The first click already acts, so nothing waits to see whether a second one follows. A
-        // double click takes it back and changes the window instead.
-        actions.push_back({Command::PlayPause});
     }
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         actions.push_back({Command::ToggleFullscreen});

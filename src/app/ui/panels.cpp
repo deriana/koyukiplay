@@ -43,7 +43,6 @@ void draw_keys(const UiView& view) {
     if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
         ImGui::TableSetupColumn("command", ImGuiTableColumnFlags_WidthStretch, 1.5f);
         ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        row("Play / pause", "Click");
         row("Fullscreen", "Double click");
         row("Menu", "Right click");
         row("Volume", "Mouse wheel");

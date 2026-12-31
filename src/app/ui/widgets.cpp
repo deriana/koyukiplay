@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace koyuki::app::ui {
 
@@ -73,6 +74,74 @@ bool accent_button(const char* label) {
     return pressed;
 }
 
+namespace {
+
+[[nodiscard]] float text_width(std::string_view text) {
+    return text.empty() ? 0.0f : ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
+}
+
+[[nodiscard]] bool is_continuation(char c) noexcept {
+    return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U; // Inside a UTF-8 character
+}
+
+void draw_shortened(ImDrawList& list, ImVec2 at, ImVec2 max, std::string_view text, size_t keep) {
+    constexpr std::string_view kDots = "...";
+    constexpr float kTailShare = 0.45f;    // Of the width, for the text after the dots
+    constexpr float kMaxTailShare = 0.65f; // When the part to keep needs more
+    const auto draw = [&](float x, std::string_view part) {
+        ImGui::RenderTextEllipsis(&list,
+                                  ImVec2(x, at.y),
+                                  max,
+                                  max.x,
+                                  part.data(),
+                                  part.data() + part.size(),
+                                  nullptr);
+    };
+    const float room = max.x - at.x;
+    const float dots = text_width(kDots);
+    keep = std::min(keep, text.size());
+    const size_t keep_end = std::min(text.find_first_of(" _.[(", keep), text.size());
+    if (text_width(text) <= room || text_width(text.substr(0, keep_end)) + dots <= room) {
+        draw(at.x, text);
+        return;
+    }
+
+    // Some of what comes before the part to keep, as far as there is room
+    size_t tail = keep;
+    float tail_width = text_width(text.substr(tail));
+    while (tail > 0) {
+        size_t before = tail - 1;
+        while (before > 0 && is_continuation(text[before])) {
+            --before;
+        }
+        const float wider = tail_width + text_width(text.substr(before, tail - before));
+        if (wider > room * kTailShare) {
+            break;
+        }
+        tail = before;
+        tail_width = wider;
+    }
+    tail_width = std::min(tail_width, room * kMaxTailShare);
+
+    const char* head_end = text.data();
+    (void)ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(),
+                                          std::max(0.0f, room - dots - tail_width),
+                                          0.0f,
+                                          text.data(),
+                                          text.data() + tail,
+                                          &head_end);
+    std::string_view head(text.data(), static_cast<size_t>(head_end - text.data()));
+    while (!head.empty() && head.back() == ' ') {
+        head.remove_suffix(1);
+    }
+    draw(at.x, head);
+    const float dots_x = at.x + text_width(head);
+    draw(dots_x, kDots);
+    draw(dots_x + dots, text.substr(tail));
+}
+
+} // namespace
+
 bool list_row(const char* text, float width, const char* detail, RowStyle style) {
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const float height = ImGui::GetTextLineHeight() + px(10.0f);
@@ -89,13 +158,8 @@ bool list_row(const char* text, float width, const char* detail, RowStyle style)
     const float detail_width = detail[0] != '\0' ? ImGui::CalcTextSize(detail).x + px(16.0f) : 0.0f;
     const float text_end = max.x - px(8.0f) - detail_width;
     ImGui::PushStyleColor(ImGuiCol_Text, style.color);
-    ImGui::RenderTextEllipsis(&list,
-                              ImVec2(min.x + px(style.left), text_y),
-                              ImVec2(text_end, max.y),
-                              text_end,
-                              text,
-                              nullptr,
-                              nullptr);
+    draw_shortened(
+        list, ImVec2(min.x + px(style.left), text_y), ImVec2(text_end, max.y), text, style.keep);
     ImGui::PopStyleColor();
     if (detail_width > 0.0f) {
         list.AddText(ImVec2(text_end + px(16.0f), text_y), faded(color::kDim), detail);

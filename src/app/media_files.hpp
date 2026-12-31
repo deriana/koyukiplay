@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,12 @@ inline constexpr const char* kSubtitleExtensions = "srt;ass;ssa;vtt";
 
 // True when two names differ only from a number onwards, as in "Show 09.mkv" and "Show 10.mkv".
 [[nodiscard]] bool is_same_series(std::string_view a, std::string_view b) noexcept;
+
+// Where the part of `name` starts that tells it from the names before and after it in a list, such
+// as the number of an episode. 0 when they have nothing in common.
+[[nodiscard]] size_t distinct_part(std::string_view name,
+                                   std::string_view previous,
+                                   std::string_view next) noexcept;
 
 // The media files next to `utf8_path` and the file itself, sorted by name.
 [[nodiscard]] std::vector<std::string> media_files_beside(const std::string& utf8_path);

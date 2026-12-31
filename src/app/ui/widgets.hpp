@@ -30,9 +30,11 @@ struct RowStyle {
     ImU32 color{color::kText};
     float left{8.0f}; // Space before the text, in design pixels
     bool selected{false};
+    size_t keep{0}; // Where the part of the text starts that has to stay readable
 };
 
-// A clickable line of a list. Text that is too long ends in dots; `detail` sits at the right end.
+// A clickable line of a list. Text that is too long gets dots, at the end or before the part to
+// keep; `detail` sits at the right end.
 bool list_row(const char* text, float width, const char* detail = "", RowStyle style = {});
 
 void centered_text(const char* text, ImU32 color, float wrap_width = 0.0f);

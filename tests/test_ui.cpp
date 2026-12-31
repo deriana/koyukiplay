@@ -871,3 +871,27 @@ TEST_CASE("Ctrl with an arrow skips one minute", "[ui]") {
     REQUIRE(ui.app.session().filename() == "long.mkv");
     REQUIRE(ui.app.session().state() == PlayerState::Paused);
 }
+
+TEST_CASE("Long names in the playlist keep the number of the episode", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const VideoFolder videos({"[Group] The Vampire Who Stays at Home BD - 06.mkv",
+                              "[Group] The Vampire Who Stays at Home BD - 07.mkv",
+                              "[Group] The Vampire Who Stays at Home BD - 08 END.mkv",
+                              "[Group] The Vampire Who Stays at Home NCED BD.mkv",
+                              "[Group] The Vampire Who Stays at Home NCOP BD.mkv",
+                              "[Subs] Quiet Snow - 01 (1080p) [HEVC 10bit FLAC] [ABCD1234].mkv",
+                              "[Subs] Quiet Snow - 02 (1080p) [HEVC 10bit FLAC] [EF567890].mkv",
+                              "[Subs] The Long Winter of the Quiet Snow - 01 (1080p) [ABCD1234].mkv",
+                              "[Subs] The Long Winter of the Quiet Snow - 02 (1080p) [EF567890].mkv",
+                              "雪の降る静かな町でひとり暮らしをする魔法使いの物語 第1話.mkv",
+                              "雪の降る静かな町でひとり暮らしをする魔法使いの物語 第2話.mkv"});
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(videos.file("[Group] The Vampire Who Stays at Home BD - 07.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    REQUIRE(ui.app.playlist().items().size() == 11);
+    ui.key(SDLK_L);
+    ui.move(900, 88.0f + 30.0f * 2.0f);
+    ui.frames(10);
+    (void)ui.shot("39_playlist_long_names");
+}

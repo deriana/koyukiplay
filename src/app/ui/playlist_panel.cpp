@@ -1,9 +1,11 @@
+#include "app/media_files.hpp"
 #include "app/ui/icons.hpp"
 #include "app/ui/player_ui.hpp"
 #include "app/ui/widgets.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <string_view>
 
 namespace koyuki::app::ui {
 
@@ -102,8 +104,9 @@ void PlayerUi::draw_playlist(const UiView& view, ActionList& actions) {
     clipper.Begin(static_cast<int>(items.size()));
     while (clipper.Step()) {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-            const Playlist::Item& item = items[static_cast<size_t>(i)];
-            const bool playing = current == static_cast<size_t>(i);
+            const auto index = static_cast<size_t>(i);
+            const Playlist::Item& item = items[index];
+            const bool playing = current == index;
             ImGui::PushID(i);
             const ImVec2 row = ImGui::GetCursorScreenPos();
             const bool under_mouse =
@@ -114,6 +117,11 @@ void PlayerUi::draw_playlist(const UiView& view, ActionList& actions) {
             style.color = item.failed ? color::kWarning : playing ? color::kAccent : color::kText;
             style.left = 26.0f;
             style.selected = playing;
+            style.keep = distinct_part(
+                item.name,
+                index > 0 ? std::string_view(items[index - 1].name) : std::string_view(),
+                index + 1 < items.size() ? std::string_view(items[index + 1].name)
+                                         : std::string_view());
             const bool chosen =
                 list_row(item.name.c_str(), row_width - remove_width, item.failed ? "!" : "", style);
             item_tooltip(item.failed ? "This file cannot be played" : item.name.c_str());

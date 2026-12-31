@@ -146,6 +146,16 @@ TEST_CASE("Files are listed the way people count", "[player][files]") {
     REQUIRE_FALSE(natural_less("same", "same"));
     REQUIRE(natural_less("1", "01") != natural_less("01", "1"));
 
+    using koyuki::app::distinct_part;
+    REQUIRE(distinct_part("[A] Show BD - 07.mkv", "[A] Show BD - 06.mkv", "[A] Show BD - 08.mkv") == 14);
+    REQUIRE(distinct_part("Show - 12 END.mkv", "Show - 11.mkv", "Show NCED.mkv") == 7);
+    REQUIRE(distinct_part("Show 1.mkv", "", "Show 10.mkv") == 5);
+    REQUIRE(distinct_part("Show NCED BD.mkv", "Show - 12.mkv", "Show NCOP BD.mkv") == 5);
+    REQUIRE(distinct_part("\xE9\x9B\xAA\xE3\x81\xAE.mkv", "\xE9\x9B\xAA\xE3\x81\xAF.mkv", "") == 3);
+    REQUIRE(distinct_part("Film.mkv", "", "") == 0);
+    REQUIRE(distinct_part("Other.mkv", "Film.mkv", "Show.mkv") == 0);
+    REQUIRE(distinct_part("", "Film.mkv", "Film.mkv") == 0);
+
     REQUIRE(is_same_series("Show - 09.mkv", "Show - 10.mkv"));
     REQUIRE(is_same_series("ep1.mkv", "ep10.mkv"));
     REQUIRE(is_same_series("雪の日 第1話.mkv", "雪の日 第2話.mkv"));

@@ -107,6 +107,33 @@ bool natural_less(std::string_view a, std::string_view b) noexcept {
     return whole_a < whole_b; // Names such as "01" and "1" still need a fixed order.
 }
 
+size_t distinct_part(std::string_view name,
+                     std::string_view previous,
+                     std::string_view next) noexcept {
+    const auto common = [name](std::string_view other) {
+        const auto end = std::mismatch(name.begin(), name.end(), other.begin(), other.end());
+        return static_cast<size_t>(end.first - name.begin());
+    };
+    const auto digit = [name](size_t i) { return i < name.size() && name[i] >= '0' && name[i] <= '9'; };
+    size_t start = std::max(common(previous), common(next));
+    if (digit(start) || (start > 0 && digit(start - 1))) {
+        while (start > 0 && digit(start - 1)) {
+            --start;
+        }
+        return start;
+    }
+    // The whole word, or in scripts without spaces the character
+    const size_t word = name.substr(0, start).find_last_of(" _-.[(");
+    if (word != std::string_view::npos) {
+        return word + 1;
+    }
+    while (start > 0 && start < name.size() &&
+           (static_cast<unsigned char>(name[start]) & 0xC0U) == 0x80U) {
+        --start;
+    }
+    return start;
+}
+
 bool is_same_series(std::string_view a, std::string_view b) noexcept {
     size_t at = 0;
     while (at < a.size() && at < b.size() && lower(a[at]) == lower(b[at])) {

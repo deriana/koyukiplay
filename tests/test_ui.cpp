@@ -1021,17 +1021,7 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
     const auto require_same = [](const SDL_Rect& a, const SDL_Rect& b) {
         INFO("from " << b.x << "," << b.y << " " << b.w << "x" << b.h << " to " << a.x << "," << a.y
                      << " " << a.w << "x" << a.h);
-        REQUIRE(a.w == b.w);
-        REQUIRE(a.h == b.h);
-#if defined(_WIN32)
-        constexpr int kFrame = 0;
-#else
-        // Window managers on X11 may count the position with or without the frame. More than one
-        // frame would mean that the window wanders off a little every time.
-        constexpr int kFrame = 30;
-#endif
-        REQUIRE(std::abs(a.x - b.x) <= kFrame);
-        REQUIRE(std::abs(a.y - b.y) <= kFrame);
+        REQUIRE(SDL_RectsEqual(&a, &b));
     };
     settle();
     const SDL_Rect before = rect();

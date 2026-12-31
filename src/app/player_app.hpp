@@ -108,6 +108,7 @@ private:
     [[nodiscard]] bool is_fullscreen() const noexcept;
     void toggle_fullscreen();
     // A small window without a frame in the corner of the screen, on top of the others.
+    void correct_position_on_x11();
     void set_floating(bool floating);
     void shape_floating_window(int right, int bottom, int width);
     [[nodiscard]] double floating_aspect() const;

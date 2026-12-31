@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 
 // The parts of PlayerApp that change the window: fullscreen, floating and on top of others.
 namespace koyuki::app {
@@ -110,6 +111,26 @@ void PlayerApp::shape_floating_window(int right, int bottom, int width) {
     SDL_SetWindowPosition(window, right - width, bottom - height);
 }
 
+void PlayerApp::correct_position_on_x11() {
+    // SDL measures the new frame before the window manager has made it, so the window ends up lower
+    // by the height of its title bar, and lower again the next time.
+    const char* driver = SDL_GetCurrentVideoDriver();
+    if (driver == nullptr || std::string_view(driver) != "x11") {
+        return;
+    }
+    SDL_Window* window = window_.get();
+    SDL_SyncWindow(window);
+    SDL_Point now{};
+    SDL_GetWindowPosition(window, &now.x, &now.y);
+    const int dx = now.x - normal_rect_.x;
+    const int dy = now.y - normal_rect_.y;
+    const int largest_frame = to_window_units(100.0f);
+    if ((dx != 0 || dy != 0) && std::abs(dx) < largest_frame && std::abs(dy) < largest_frame) {
+        SDL_SetWindowPosition(window, normal_rect_.x - dx, normal_rect_.y - dy);
+        SDL_SyncWindow(window);
+    }
+}
+
 void PlayerApp::set_floating(bool floating) {
     if (floating == floating_) {
         return;
@@ -149,10 +170,11 @@ void PlayerApp::set_floating(bool floating) {
         SDL_SetWindowHitTest(window, nullptr, nullptr);
         SDL_SetWindowAspectRatio(window, 0.0f, 0.0f);
         SDL_SetWindowBordered(window, true);
-        SDL_SyncWindow(window); // X11 needs the size of the frame to place the window.
+        SDL_SyncWindow(window);
         set_normal_minimum_size();
         SDL_SetWindowSize(window, normal_rect_.w, normal_rect_.h);
         SDL_SetWindowPosition(window, normal_rect_.x, normal_rect_.y);
+        correct_position_on_x11();
         if (normal_maximized_) {
             SDL_MaximizeWindow(window);
         }

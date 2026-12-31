@@ -105,9 +105,9 @@ TEST_CASE("H.264 10-bit (Hi10P) falls back automatically to multi-thread SW 10-b
             }
             max_abs_drift_ms = std::max(max_abs_drift_ms, std::abs(engine.stats().av_drift_ms));
             ++frames;
-        } else {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        // As long as the sound above lasts: decoding without a GPU cannot run ahead of real time.
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
     REQUIRE(frames >= 12);
@@ -165,9 +165,9 @@ TEST_CASE("HEVC 10-bit HDR (P010 / YUV420P10) decodes with BT.2020 PQ metadata a
             }
             max_abs_drift_ms = std::max(max_abs_drift_ms, std::abs(engine.stats().av_drift_ms));
             ++frames;
-        } else {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        // As long as the sound above lasts: decoding without a GPU cannot run ahead of real time.
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
     REQUIRE(frames >= 12);

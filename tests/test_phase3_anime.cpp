@@ -26,7 +26,6 @@ using koyuki::sync::FramePacer;
 namespace {
 
 constexpr int64_t kNsPerMs = 1'000'000LL;
-constexpr int64_t kNsPerSec = 1'000'000'000LL;
 
 std::filesystem::path anime_chapters_dual_ass_mkv() {
     return std::filesystem::path(KOYUKI_TEST_MEDIA_DIR) / "phase3_anime_chapters_dual_ass.mkv";

@@ -12,6 +12,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# The shared library is linked from the static ones.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(KOYUKI_BUILD_APP "Build standalone SDL3 + Vulkan 1.3 koyukiplay executable" ON)
 option(KOYUKI_BUILD_SHARED "Build koyukiplay shared library (koyukiplay.dll / libkoyukiplay.so)" ON)
@@ -349,6 +351,7 @@ if(KOYUKI_BUILD_APP)
         src/app/player_app.hpp
         src/app/player_app.cpp
         src/app/player_app_commands.cpp
+        src/app/player_app_window.cpp
         src/app/commands.hpp
         src/app/commands.cpp
         src/app/key_map.hpp

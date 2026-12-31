@@ -18,8 +18,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -276,6 +278,61 @@ TEST_CASE("The window opens without a file and plays several in a row", "[ui]") 
     REQUIRE(ui.app.session().state() == PlayerState::Failed);
     (void)ui.shot("03_failed");
 }
+
+#if defined(__linux__)
+TEST_CASE("A second start plays its file in the window that is open", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    REQUIRE_MEDIA("video_only.mkv");
+    using koyuki::app::SingleInstance;
+    const std::string name = "koyuki-ui-test-" + std::to_string(SDL_GetTicksNS());
+    SingleInstance running(name);
+    REQUIRE(running.listen());
+
+    const ConfigFolder folder;
+    PlayerAppConfig config = folder.config();
+    config.instance = &running;
+    Driver ui(std::move(config));
+    const VideoFolder videos({"Show 1.mkv", "Show 2.mkv"});
+    ui.open(videos.file("Show 1.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    REQUIRE(ui.app.playlist().items().size() == 2);
+
+    const auto start_again = [&](const std::vector<std::string>& paths) {
+        auto answer = std::async(std::launch::async,
+                                 [&] { return SingleInstance(name).hand_over(paths); });
+        REQUIRE(ui.run_until([&] {
+            return answer.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        }));
+        REQUIRE(answer.get() == SingleInstance::HandOver::Taken);
+        ui.frames(2);
+    };
+    start_again({media("video_only.mkv")});
+    REQUIRE(ui.app.session().filename() == "video_only.mkv");
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+    REQUIRE(ui.wait_for_picture());
+    // The files from before stay in the playlist.
+    REQUIRE(ui.app.playlist().items().size() == 3);
+    REQUIRE(ui.app.playlist().current() == 2U);
+
+    // A file that is in the list already is not added again.
+    start_again({videos.file("Show 2.mkv")});
+    REQUIRE(ui.app.session().filename() == "Show 2.mkv");
+    REQUIRE(ui.app.playlist().items().size() == 3);
+    REQUIRE(ui.app.playlist().current() == 1U);
+
+    // Several files: the first one plays.
+    start_again({media("sync.mkv"), media("video_only.mkv")});
+    REQUIRE(ui.app.session().filename() == "sync.mkv");
+    REQUIRE(ui.app.playlist().items().size() == 4);
+    REQUIRE(ui.app.playlist().current() == 3U);
+    start_again({media("video_only.mkv")});
+
+    // Without a file, what plays goes on.
+    start_again({});
+    REQUIRE(ui.app.session().filename() == "video_only.mkv");
+    REQUIRE(ui.app.session().state() == PlayerState::Playing);
+}
+#endif
 
 TEST_CASE("The first video decides the size of a new window", "[ui]") {
     REQUIRE_MEDIA("sync.mkv");

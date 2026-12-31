@@ -1,5 +1,6 @@
 #include "app/file_types.hpp"
 #include "app/player_app.hpp"
+#include "app/single_instance.hpp"
 #include "app/utf8_path.hpp"
 
 #include <SDL3/SDL.h>
@@ -25,7 +26,10 @@
 namespace {
 
 constexpr const char* kUsage = "Usage: koyukiplay [--sw] [file or folder]...\n"
-                               "  --sw    Decode on the CPU instead of the graphics card\n"
+                               "  --sw    Decode on the CPU instead of the graphics card,\n"
+                               "          in a window of its own\n"
+                               "  --new-window\n"
+                               "          Open another window instead of using the one that is open\n"
                                "  --register, --unregister\n"
                                "          Add to or remove from \"Open with\" on Windows, and exit\n";
 
@@ -97,9 +101,13 @@ int main(int argc, char** argv) {
 
     koyuki::app::PlayerAppConfig config{};
     std::vector<std::string> media_paths;
+    bool new_window = false;
     for (const std::string& arg : utf8_arguments(argc, argv)) {
         if (arg == "--sw") {
             config.force_software_decode = true;
+            new_window = true; // The open one keeps decoding the way it does.
+        } else if (arg == "--new-window") {
+            new_window = true;
         } else if (arg == "--help" || arg == "-h") {
             std::fputs(kUsage, stdout);
             return 0;
@@ -112,6 +120,24 @@ int main(int argc, char** argv) {
             media_paths.push_back(arg);
         }
     }
+
+    // Before the app, so that it lets go of the name only once the history has been saved.
+    koyuki::app::SingleInstance instance;
+    using HandOver = koyuki::app::SingleInstance::HandOver;
+    HandOver result = HandOver::Nobody;
+    // When two start at once, the one that comes second finds the other in the next round.
+    for (int tries = 0; tries < 3; ++tries) {
+        if (!new_window) {
+            result = instance.hand_over(media_paths);
+        }
+        if (result == HandOver::Taken) {
+            return 0;
+        }
+        if (instance.listen() || new_window || result == HandOver::NoAnswer) {
+            break;
+        }
+    }
+    config.instance = &instance;
 
     config.config_dir = default_config_dir();
     koyuki::app::PlayerApp app;

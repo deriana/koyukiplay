@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <system_error>
 #include <utility>
 
@@ -205,6 +206,62 @@ void PlayerApp::take_dialog_result() {
             settings_.screenshot_folder = picked.utf8_paths.front();
             apply_settings();
             break;
+    }
+}
+
+void PlayerApp::take_handed_over_files() {
+    if (config_.instance == nullptr) {
+        return;
+    }
+    const auto paths = config_.instance->take_request();
+    if (!paths) {
+        return;
+    }
+    play_with_playlist(*paths);
+    if ((SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_MINIMIZED) != 0) {
+        SDL_RestoreWindow(window_.get());
+    }
+    SDL_RaiseWindow(window_.get());
+}
+
+void PlayerApp::play_with_playlist(const std::vector<std::string>& utf8_paths) {
+    std::vector<std::string> media;
+    std::vector<std::string> subtitles;
+    for (const std::string& path : utf8_paths) {
+        (is_subtitle_file(path) ? subtitles : media).push_back(path);
+    }
+    if (media.empty() || playlist_.items().empty()) {
+        open_files(utf8_paths);
+        return;
+    }
+    const std::vector<std::string> files = expand_folders(media);
+    if (files.empty()) {
+        ui_.show_message("No video or audio files found");
+        return;
+    }
+    // The same file may be in the list with a path from the folder the player was started in.
+    const auto full_path = [](const std::string& path) {
+        std::error_code ignored;
+        return std::filesystem::absolute(path_from_utf8(path), ignored).lexically_normal();
+    };
+    std::map<std::filesystem::path, size_t> known;
+    for (size_t i = 0; i < playlist_.items().size(); ++i) {
+        known.emplace(full_path(playlist_.items()[i].path), i);
+    }
+    std::vector<std::string> added;
+    for (const std::string& file : files) {
+        if (known.emplace(full_path(file), playlist_.items().size() + added.size()).second) {
+            added.push_back(file);
+        }
+    }
+    const size_t first = known.at(full_path(files.front()));
+    if (!added.empty()) {
+        playlist_.append(added);
+    }
+    if (play_item(first)) {
+        for (const std::string& path : subtitles) {
+            load_subtitle_file(path);
+        }
     }
 }
 

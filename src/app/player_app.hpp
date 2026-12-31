@@ -6,6 +6,7 @@
 #include "app/player_session.hpp"
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
+#include "app/single_instance.hpp"
 #include "app/telemetry_hud.hpp"
 #include "app/thumbnailer.hpp"
 #include "app/ui/player_ui.hpp"
@@ -31,6 +32,8 @@ struct PlayerAppConfig {
     float ui_scale{0.0f};
     // Where settings are kept. Empty remembers nothing.
     std::filesystem::path config_dir{};
+    // Where other starts of the player hand over their files. Has to outlive the window.
+    SingleInstance* instance{nullptr};
     // Runs right before the UI of each frame is built. Lets a test feed input.
     std::function<void()> before_ui_frame{};
 };
@@ -86,6 +89,9 @@ private:
     void handle_file_drop(const SDL_Event& event);
     void open_file_dialog(FileDialog::Kind kind);
     void take_dialog_result();
+    void take_handed_over_files();
+    // Plays the first file and keeps the playlist, which gets the files that it does not have yet.
+    void play_with_playlist(const std::vector<std::string>& utf8_paths);
     void add_files(const std::vector<std::string>& utf8_paths);
     void load_subtitle_file(const std::string& utf8_path);
     // Loads the subtitle files that belong to the video and shows the first one.

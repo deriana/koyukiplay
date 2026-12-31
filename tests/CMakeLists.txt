@@ -170,7 +170,7 @@ koyuki_copy_runtime_dlls(test_regressions)
 catch_discover_tests(test_regressions)
 
 if(TARGET koyuki::player)
-    foreach(_test test_player test_player_model test_ui)
+    foreach(_test test_player test_player_model test_single_instance test_ui)
         add_executable(${_test} ${_test}.cpp)
         add_dependencies(${_test} koyuki_regression_media_files)
         target_link_libraries(${_test}
@@ -189,6 +189,7 @@ if(TARGET koyuki::player)
     endforeach()
     catch_discover_tests(test_player)
     catch_discover_tests(test_player_model)
+    catch_discover_tests(test_single_instance)
     # Windows of parallel runs would cover each other and compete for the GPU.
     catch_discover_tests(test_ui PROPERTIES LABELS ui RUN_SERIAL ON)
 endif()

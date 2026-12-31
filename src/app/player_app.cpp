@@ -277,6 +277,7 @@ bool PlayerApp::run_frame() {
 
 bool PlayerApp::draw_frame() {
     take_dialog_result();
+    take_handed_over_files();
     update_floating_window();
 
     PlaybackEngine& engine = session_.engine();

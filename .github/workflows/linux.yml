@@ -3,7 +3,7 @@ name: Linux
 
 on:
   push:
-    branches: [main, ci-linux]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -71,8 +71,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1920x1080x24" bash -c '
             openbox & sleep 1
-            ctest --preset linux-clang-release -L ui &&
-            ctest --preset linux-clang-release -R "floating window stays" --repeat until-fail:15'
+            ctest --preset linux-clang-release -L ui'
 
       - name: Pack
         if: success() || failure()

@@ -19,6 +19,16 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 
 ![The player](docs/ui/player.png)
 
+## Installing on Windows
+
+`KoyukiPlay-<version>-setup.exe` installs the player for the current user, without an administrator, with an entry in the Start menu and, if you like, under "Open with". To build it from a Release build (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1
+```
+
+The installer ends up in `build\package`. Uninstalling keeps your settings and recent files in `%APPDATA%\KoyukiPlay`. The bundled FFmpeg is under the GPL, version 3; the licenses are installed with the player.
+
 ## Running the Standalone Player
 
 Start `koyukiplay.exe` and drop a video, a folder, or a subtitle file into the window, or pass paths on the command line:

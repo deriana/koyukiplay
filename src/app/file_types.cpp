@@ -106,6 +106,7 @@ core::Result<void> unregister_file_types(std::wstring_view root) {
     delete_tree(classes + kProgId);
     delete_tree(classes + L"Applications\\" + current_executable().filename().wstring());
     delete_tree(base + L"\\KoyukiPlay\\Capabilities");
+    (void)RegDeleteKeyW(HKEY_CURRENT_USER, (base + L"\\KoyukiPlay").c_str());
     (void)RegDeleteKeyValueW(
         HKEY_CURRENT_USER, (base + L"\\RegisteredApplications").c_str(), kAppName);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);

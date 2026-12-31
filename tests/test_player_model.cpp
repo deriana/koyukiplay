@@ -322,6 +322,9 @@ TEST_CASE("Open with is registered and removed without a trace", "[player][regis
     REQUIRE(value(shared, L"Other.Player").first);
     REQUIRE_FALSE(value(L"\\RegisteredApplications", L"KoyukiPlay").first);
     REQUIRE_FALSE(value(L"\\KoyukiPlay\\Capabilities", L"ApplicationName").first);
+    HKEY own = nullptr;
+    REQUIRE(RegOpenKeyExW(HKEY_CURRENT_USER, (root + L"\\KoyukiPlay").c_str(), 0, KEY_READ, &own) ==
+            ERROR_FILE_NOT_FOUND);
 
     (void)RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
     (void)RegDeleteKeyW(HKEY_CURRENT_USER, root.c_str());

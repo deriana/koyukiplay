@@ -1,3 +1,4 @@
+#include "app/file_types.hpp"
 #include "app/player_app.hpp"
 #include "app/utf8_path.hpp"
 
@@ -24,7 +25,9 @@
 namespace {
 
 constexpr const char* kUsage = "Usage: koyukiplay [--sw] [file or folder]...\n"
-                               "  --sw    Decode on the CPU instead of the graphics card\n";
+                               "  --sw    Decode on the CPU instead of the graphics card\n"
+                               "  --register, --unregister\n"
+                               "          Add to or remove from \"Open with\" on Windows, and exit\n";
 
 // Command line arguments in UTF-8. On Windows argv has already been converted to the ANSI code
 // page, which turns every character outside it into '?'.
@@ -93,7 +96,6 @@ int main(int argc, char** argv) {
     connect_terminal_output();
 
     koyuki::app::PlayerAppConfig config{};
-    config.config_dir = default_config_dir();
     std::vector<std::string> media_paths;
     for (const std::string& arg : utf8_arguments(argc, argv)) {
         if (arg == "--sw") {
@@ -101,11 +103,17 @@ int main(int argc, char** argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::fputs(kUsage, stdout);
             return 0;
+        } else if (arg == "--register") {
+            return koyuki::app::register_file_types(koyuki::app::current_executable()).is_ok() ? 0
+                                                                                               : 1;
+        } else if (arg == "--unregister") {
+            return koyuki::app::unregister_file_types().is_ok() ? 0 : 1;
         } else {
             media_paths.push_back(arg);
         }
     }
 
+    config.config_dir = default_config_dir();
     koyuki::app::PlayerApp app;
     if (auto res = app.initialize(std::move(config)); res.is_err()) {
         const std::string message(res.error().message);

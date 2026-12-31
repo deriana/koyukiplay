@@ -273,7 +273,7 @@ koyukiplay/
 │   ├── c_api/                     # Implementasi koyuki_* C-ABI
 │   └── app/                       # Standalone player (SDL3): perintah, playlist, riwayat, pengaturan
 │       └── ui/                    # Bar, menu, dan panel (Dear ImGui), tema, ikon, font sistem
-├── packaging/linux/               # Berkas .desktop
+├── packaging/                     # Installer Windows (Inno Setup) dan berkas .desktop Linux
 ├── tests/
 │   ├── test_spsc_ring_buffer.cpp  # Stress test concurrent (TSan)
 │   ├── test_media_clock.cpp       # Drift, pause/resume, speed scaling

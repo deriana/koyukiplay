@@ -17,9 +17,9 @@ Tujuan: KoyukiPlay bisa dipakai harian tanpa terminal, dengan fitur yang biasa d
 | Hal | Keputusan |
 | --- | --- |
 | Toolkit | Dear ImGui yang sudah ada, digambar di atas video lewat Vulkan |
-| Bar bawah dan menu atas | Muncul saat mouse bergerak, hilang setelah 2,5 detik. **View > Always show controls** membuatnya selalu terlihat |
-| Tidak pernah hilang saat | Dijeda, menu terbuka, mouse di atas kontrol, atau belum ada video |
-| Kursor | Ikut hilang bersama kontrol |
+| Bar bawah dan menu atas | Selama video berputar, masing-masing hanya muncul saat mouse ke tepinya, dan hilang 0,7 detik setelah mouse menjauh. **View > Always show controls** membuatnya selalu terlihat |
+| Tidak pernah hilang saat | Dijeda, menunya terbuka, mouse di atas kontrol, atau belum ada gambar |
+| Kursor | Muncul saat mouse bergerak di mana pun, hilang setelah 2,5 detik |
 | Bahasa antarmuka | Inggris, sama seperti Koyuki Shell |
 | Video selesai | Berhenti di gambar terakhir; Play memutar dari awal. Aplikasi tidak menutup sendiri |
 | `Esc` | Menutup menu, lalu keluar dari fullscreen. Keluar aplikasi hanya lewat `Q` atau tombol tutup |
@@ -124,7 +124,7 @@ UI hanya membaca `PlaybackStats` dan `MediaInfo`, lalu mengirim aksi. UI tidak m
 | --- | --- |
 | ImGui 1.92 mengubah API backend Vulkan | Commit tersendiri; bila bermasalah, tetap di 1.91.8 dengan daftar huruf Jepang yang dimuat di awal |
 | Menggeser seek bar memicu terlalu banyak seek akurat | Kirim seek berikutnya hanya setelah yang sebelumnya selesai; posisi saat dilepas selalu dikirim |
-| Bar bawah menutupi subtitle | Tahap 1 menerimanya karena bar cepat hilang; menggeser subtitle ke atas dinilai setelah dicoba |
+| Bar bawah menutupi subtitle | Bar hanya muncul dari tepi layar. Subtitle tidak digeser, karena posisi karaoke sudah diatur pembuatnya |
 | Membuka file di disk lambat membuat jendela diam sejenak | Ukur di langkah 1; pindahkan ke thread latar bila terasa |
 
 ## 7. Perubahan PRD

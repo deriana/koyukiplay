@@ -17,7 +17,12 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 
 - **Phase 6 — Player UI:** Complete (menus, control bar, playlist, recent files with resume, subtitle files, sound and subtitle delay, equalizer, screenshots, single steps, A-B repeat, aspect ratio and zoom, pictures above the seek bar, settings with free choice of keys; see [docs/UI_PLAN.md](docs/UI_PLAN.md)).
 
-![The player](docs/ui/player.png)
+![The player, with a picture of the place under the mouse above the seek bar](docs/ui/player.png)
+
+| | |
+| --- | --- |
+| ![Start screen](docs/ui/home.png) Start screen, with the last files | ![Playlist](docs/ui/playlist.png) Playlist |
+| ![Menu](docs/ui/menu.png) Menus, also on a right click | ![Settings](docs/ui/settings.png) Settings |
 
 ## Installing on Windows
 
@@ -38,6 +43,8 @@ Start `koyukiplay.exe` and drop a video, a folder, or a subtitle file into the w
 # Optional: force multi-thread SW decode for comparison
 .\build\windows-msvc-release\koyukiplay.exe --sw path\to\anime.mkv
 ```
+
+During playback the picture stays clear: move the mouse to the bottom for the controls, or to the top for the menus.
 
 | Input | Action |
 | --- | --- |

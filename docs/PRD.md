@@ -36,7 +36,7 @@ Pengguna yang rutin mengunduh dan menonton **anime serta film lokal** (MKV, HEVC
 ## 2. Identitas UX & Kontrol (`koyukiplay` Standalone)
 
 Mengikuti karakter **`koyukishell`** (monokrom bersih, cepat, ramah tiling WM seperti Hyprland maupun Windows desktop):
-- **Kanvas bersih:** Bar bawah dan menu atas muncul saat mouse bergerak dan hilang setelah 2,5 detik. **View > Always show controls** membuatnya selalu terlihat, dan video lalu berada di antara keduanya. Bilah judul tetap milik sistem operasi.
+- **Kanvas bersih:** Selama video berputar, bar bawah hanya muncul saat mouse ke tepi bawah dan menu atas saat mouse ke tepi atas, lalu hilang 0,7 detik setelah mouse menjauh. Gerakan, klik, dan scroll di tengah video tidak memunculkannya. Saat dijeda keduanya terlihat. **View > Always show controls** membuatnya selalu terlihat, dan video lalu berada di antara keduanya. Bilah judul tetap milik sistem operasi.
 - **Menu atas dan klik kanan** berisi hal yang sama: Media, Playback, Audio, Video, Subtitle, Tools, View, Help.
 - **Mouse:** klik dua kali untuk fullscreen (satu klik tidak menjeda), scroll untuk volume (`Ctrl`+scroll untuk zoom), seret file atau folder ke jendela untuk membuka.
 - **Keyboard:** semua tombol bisa diganti di Settings > Keys; `F1` menampilkan daftarnya. Bawaan:

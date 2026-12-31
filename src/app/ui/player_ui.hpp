@@ -97,10 +97,26 @@ public:
     // Shows a short message for a moment.
     void show_message(std::string_view text);
 
-    [[nodiscard]] bool controls_visible() const noexcept { return alpha_ > 0.0f; }
+    [[nodiscard]] bool menu_bar_visible() const noexcept { return menu_bar_.visible(); }
+    [[nodiscard]] bool control_bar_visible() const noexcept { return control_bar_.visible(); }
+    [[nodiscard]] bool controls_visible() const noexcept {
+        return menu_bar_visible() || control_bar_visible();
+    }
     [[nodiscard]] Insets insets() const noexcept { return insets_; }
 
 private:
+    static constexpr float kControlBarHeight = 104.0f;
+
+    // A bar at an edge of the window that fades in and out.
+    struct EdgeBar {
+        float alpha{1.0f};
+        bool shown{true};
+        double shown_until{0.0};
+
+        [[nodiscard]] bool visible() const noexcept { return alpha > 0.0f; }
+        void update(bool wanted, bool hold, double now, float delta);
+    };
+
     void update_visibility(const UiView& view);
     void handle_video_mouse(ActionList& actions);
     void draw_start_screen(const UiView& view, ActionList& actions);
@@ -127,7 +143,8 @@ private:
     Theme theme_{};
     Panel panel_{Panel::None};
     Insets insets_{};
-    float alpha_{1.0f};        // Of the bars
+    EdgeBar menu_bar_{};
+    EdgeBar control_bar_{};
     double last_activity_{0.0}; // ImGui time of the last mouse movement
     bool close_popups_{false};
     bool scrubbing_{false};

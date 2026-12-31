@@ -11,7 +11,9 @@ namespace koyuki::app::ui {
 
 namespace {
 
-constexpr double kHideAfterSeconds = 2.5;
+constexpr double kHideCursorSeconds = 2.5;
+constexpr double kLingerSeconds = 0.7; // How long a bar stays after the mouse has left it
+constexpr float kTopEdge = 48.0f;      // Height of the area that brings up the menu bar
 constexpr double kMessageSeconds = 1.6;
 constexpr float kFadeInPerSecond = 8.0f;
 constexpr float kFadeOutPerSecond = 4.0f;
@@ -36,9 +38,13 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
     if (!picture) {
         draw_start_screen(view, actions);
     }
-    if (alpha_ > 0.0f) {
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha_);
+    if (menu_bar_.visible()) {
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, menu_bar_.alpha);
         draw_menu_bar(view, actions);
+        ImGui::PopStyleVar();
+    }
+    if (control_bar_.visible()) {
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, control_bar_.alpha);
         draw_control_bar(view, actions);
         ImGui::PopStyleVar();
     }
@@ -47,25 +53,49 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
     draw_message();
 }
 
+void PlayerUi::EdgeBar::update(bool wanted, bool hold, double now, float delta) {
+    // A menu that is open keeps the bar it may have come from, but brings up no other.
+    if (wanted || (hold && shown)) {
+        shown_until = now + kLingerSeconds;
+    }
+    shown = now < shown_until;
+    alpha = shown ? std::min(1.0f, alpha + delta * kFadeInPerSecond)
+                  : std::max(0.0f, alpha - delta * kFadeOutPerSecond);
+}
+
 void PlayerUi::update_visibility(const UiView& view) {
     const ImGuiIO& io = ImGui::GetIO();
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
     const double now = ImGui::GetTime();
-    const bool moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
-    if (moved || io.MouseWheel != 0.0f || ImGui::IsAnyMouseDown()) {
+    if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || ImGui::IsAnyMouseDown()) {
         last_activity_ = now;
     }
 
-    const bool busy = io.WantCaptureMouse || scrubbing_ || panel_ != Panel::None ||
-                      ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-    const bool show = view.state != PlayerState::Playing || view.settings.always_show_controls ||
-                      busy || now - last_activity_ < kHideAfterSeconds;
-    alpha_ = show ? std::min(1.0f, alpha_ + io.DeltaTime * kFadeInPerSecond)
-                  : std::max(0.0f, alpha_ - io.DeltaTime * kFadeOutPerSecond);
-    if (!show) {
+    // During playback only the edge the mouse goes to shows its bar, so that a nudge in the middle
+    // covers neither the picture nor its subtitles.
+    const bool picture = view.has_media() && view.session.media_info().width > 0;
+    const bool always = view.state != PlayerState::Playing || !picture ||
+                        view.settings.always_show_controls;
+    const float x = io.MousePos.x - viewport.Pos.x;
+    const float y = io.MousePos.y - viewport.Pos.y;
+    const bool inside = x >= 0.0f && y >= 0.0f && x < viewport.Size.x && y < viewport.Size.y;
+    const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    menu_bar_.update(always || (inside && !scrubbing_ && y < px(kTopEdge)),
+                     popup,
+                     now,
+                     io.DeltaTime);
+    control_bar_.update(always || scrubbing_ ||
+                            (inside && y >= viewport.Size.y - px(kControlBarHeight)),
+                        popup,
+                        now,
+                        io.DeltaTime);
+
+    const bool cursor = always || popup || io.WantCaptureMouse || controls_visible() ||
+                        now - last_activity_ < kHideCursorSeconds;
+    if (!cursor) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     }
 }
-
 void PlayerUi::handle_video_mouse(ActionList& actions) {
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureMouse) {

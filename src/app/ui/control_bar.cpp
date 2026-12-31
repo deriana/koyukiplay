@@ -10,7 +10,6 @@ namespace koyuki::app::ui {
 
 namespace {
 
-constexpr float kBarHeight = 104.0f;
 constexpr float kMargin = 18.0f;
 constexpr float kButton = 38.0f;
 constexpr float kPlayButton = 46.0f;
@@ -20,7 +19,7 @@ constexpr float kGap = 6.0f;
 
 void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
     const ImGuiViewport& viewport = *ImGui::GetMainViewport();
-    const float height = px(kBarHeight);
+    const float height = px(kControlBarHeight);
     const ImVec2 min(viewport.Pos.x, viewport.Pos.y + viewport.Size.y - height);
     const ImVec2 max(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y);
 

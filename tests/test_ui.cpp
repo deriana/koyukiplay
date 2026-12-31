@@ -142,6 +142,16 @@ public:
 
 private:
     void feed_input() {
+        // The real mouse may be over the window, or the window lose the focus, while somebody uses
+        // the computer. Only the input made up here counts.
+        auto& queue = ImGui::GetCurrentContext()->InputEventsQueue;
+        for (int i = queue.Size; i-- > 0;) {
+            const ImGuiInputEventType type = queue[i].Type;
+            if (type == ImGuiInputEventType_MousePos || type == ImGuiInputEventType_MouseButton ||
+                type == ImGuiInputEventType_MouseWheel || type == ImGuiInputEventType_Focus) {
+                queue.erase(queue.Data + i);
+            }
+        }
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(mouse_.x, mouse_.y);
         for (const auto& [button, down] : buttons_) {
@@ -319,14 +329,47 @@ TEST_CASE("Controls hide during playback and come back with the mouse", "[ui]") 
     Driver ui(folder.config());
     ui.open(anime());
     ui.move(500, 300);
+    auto& bars = ui.app.ui();
+    const auto hidden = [&] { return !bars.controls_visible(); };
+    const auto no_cursor = [] { return ImGui::GetMouseCursor() == ImGuiMouseCursor_None; };
     REQUIRE(ui.wait_for_picture());
-    REQUIRE(ui.app.ui().controls_visible());
-    REQUIRE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }));
-    REQUIRE(ImGui::GetMouseCursor() == ImGuiMouseCursor_None);
+    REQUIRE(ui.run_until(hidden, 1500));
+    REQUIRE(ui.run_until(no_cursor));
     (void)ui.shot("06_hidden");
+
+    // In the middle of the video only the cursor comes back.
     ui.move(510, 300);
-    REQUIRE(ui.app.ui().controls_visible());
-    REQUIRE(ImGui::GetMouseCursor() != ImGuiMouseCursor_None);
+    REQUIRE_FALSE(no_cursor());
+    ui.click(520, 310);
+    ui.scroll(-1.0f);
+    ui.frames(10);
+    REQUIRE(hidden());
+
+    // Each edge shows its own bar, for a moment longer than the mouse is there.
+    ui.move(500, ui.buttons_y());
+    REQUIRE((bars.control_bar_visible() && !bars.menu_bar_visible()));
+    ui.frames(20);
+    (void)ui.shot("38_bottom_edge");
+    ui.move(500, 300);
+    REQUIRE(bars.control_bar_visible());
+    REQUIRE(ui.run_until(hidden, 1500));
+    ui.move(500, 10);
+    REQUIRE((bars.menu_bar_visible() && !bars.control_bar_visible()));
+    ui.move(500, 300);
+    REQUIRE(ui.run_until(hidden, 1500));
+
+    // The right-click menu brings up neither, and a menu keeps the bar it belongs to.
+    ui.click(500, 300, 1);
+    ui.frames(10);
+    REQUIRE(hidden());
+    ui.key(SDLK_ESCAPE);
+    ui.key(SDLK_HOME);
+    ui.click(110, 15); // Playback
+    ui.move(150, 200);
+    REQUIRE_FALSE(ui.run_until([&] { return !bars.menu_bar_visible(); }, 1500));
+    REQUIRE_FALSE(bars.control_bar_visible());
+    ui.key(SDLK_ESCAPE);
+    REQUIRE(ui.run_until(hidden, 1500));
 
     // Resting on the controls keeps them, and so does a pause.
     ui.key(SDLK_HOME);
@@ -346,6 +389,8 @@ TEST_CASE("Menus open, act and close with Escape", "[ui]") {
         return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     };
 
+    ui.move(500, 200);
+    REQUIRE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }));
     ui.click(110, 15); // Playback
     ui.frames(20);
     REQUIRE(any_popup());
@@ -507,7 +552,7 @@ TEST_CASE("The playlist sits beside the video", "[ui]") {
     REQUIRE(ui.app.renderer().video_area_width() == 1100 - 330);
     const auto row_y = [](int index) { return 88.0f + 30.0f * static_cast<float>(index); };
     ui.move(900, row_y(3));
-    ui.frames(10);
+    REQUIRE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }));
     (void)ui.shot("18_playlist");
     ui.click(900, row_y(2));
     REQUIRE(ui.app.session().filename() == "雪の日 2.mkv");
@@ -627,6 +672,7 @@ TEST_CASE("The seek bar shows small pictures", "[ui]") {
     REQUIRE_FALSE(ui.app.ui().has_thumbnail());
     ui.move(ui.width() * 0.6f, ui.seek_y());
     REQUIRE(ui.run_until([&] { return ui.app.ui().has_thumbnail(); }));
+    REQUIRE(ui.run_until([&] { return !ui.app.ui().menu_bar_visible(); }));
     ui.frames(5);
     (void)ui.shot("25_seek_preview");
     ui.move(70, ui.seek_y());
@@ -736,6 +782,8 @@ TEST_CASE("The settings window changes settings and keys", "[ui]") {
         const ImGuiWindow* panel = ImGui::FindWindowByName("Settings");
         REQUIRE(panel != nullptr);
         const ImVec2 at = panel->Pos;
+        ui.move(at.x + 620.0f, at.y + 40.0f);
+        REQUIRE(ui.run_until([&] { return !ui.app.ui().controls_visible(); }));
         (void)ui.shot("31_settings_general");
         // Tabs are looked up by name, so their widths do not matter.
         const auto open_tab = [&](const char* name) {

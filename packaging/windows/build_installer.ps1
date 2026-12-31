@@ -1,4 +1,4 @@
-# Builds build\package\KoyukiPlay-<version>-setup.exe from an existing Release build.
+# Builds build\package\KoyukiPlay-<version>-setup.exe and -windows-x64.zip from an existing Release build.
 # Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php).
 param(
     [string]$BuildDir,
@@ -50,9 +50,16 @@ foreach ($name in $licenses.Keys) {
     Copy-Item $licenses[$name] "$stage\licenses\$name.txt"
 }
 Copy-Item "$cache\libass\licenses" "$stage\licenses\libass" -Recurse
-Copy-Item "$PSScriptRoot\THIRD_PARTY.txt" "$stage\licenses"
+Copy-Item "$root\packaging\THIRD_PARTY.txt" "$stage\licenses"
 
 & $iscc /Qp "/DAppVersion=$version" "/DStageDir=$stage" "/DOutputDir=$output" "$PSScriptRoot\koyukiplay.iss"
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with $LASTEXITCODE" }
-Remove-Item $stage -Recurse -Force
-Get-Item "$output\KoyukiPlay-$version-setup.exe"
+
+# The same files without an installer
+$portable = "$output\KoyukiPlay-$version-windows-x64.zip"
+$folder = "$output\KoyukiPlay-$version"
+if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
+Rename-Item $stage $folder
+Compress-Archive $folder $portable -Force
+Remove-Item $folder -Recurse -Force
+Get-Item "$output\KoyukiPlay-$version-setup.exe", $portable

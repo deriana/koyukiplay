@@ -1,0 +1,99 @@
+# Builds and tests on Linux and packs the AppImage. Vulkan runs on the processor (lavapipe).
+name: Linux
+
+on:
+  push:
+    branches: [main, ci-linux]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-shared-9.1.tar.xz
+  FFMPEG_SHA256: 85073619134aceab23f39b27e60fc7fed27a59e15b40ad12555b172bf4b595a5
+  LINUXDEPLOY_URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+  LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+  APPIMAGE_PLUGIN_URL: https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+  APPIMAGE_EXTRACT_AND_RUN: 1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build pkg-config glslang-tools libass-dev libfontconfig-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libdbus-1-dev libudev-dev \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libibus-1.0-dev \
+            mesa-vulkan-drivers xvfb imagemagick fonts-liberation fonts-noto-cjk
+
+      - name: Get FFmpeg and linuxdeploy
+        run: |
+          tools=$RUNNER_TEMP/tools
+          mkdir -p "$tools/ffmpeg"
+          curl -fsSL "$FFMPEG_URL" -o "$tools/ffmpeg.tar.xz"
+          curl -fsSL "$LINUXDEPLOY_URL" -o "$tools/linuxdeploy"
+          curl -fsSL "$APPIMAGE_PLUGIN_URL" -o "$tools/linuxdeploy-plugin-appimage"
+          sha256sum "$tools/linuxdeploy-plugin-appimage"
+          echo "$FFMPEG_SHA256  $tools/ffmpeg.tar.xz" | sha256sum -c
+          echo "$LINUXDEPLOY_SHA256  $tools/linuxdeploy" | sha256sum -c
+          chmod +x "$tools"/linuxdeploy*
+          tar -xf "$tools/ffmpeg.tar.xz" -C "$tools/ffmpeg" --strip-components=1
+          echo "FFMPEG_ROOT=$tools/ffmpeg" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$tools/ffmpeg/lib" >> "$GITHUB_ENV"
+          echo "$tools/ffmpeg/bin" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Make the test files
+        run: bash tests/make_media.sh
+
+      - name: Build
+        run: |
+          cmake --preset linux-clang-release
+          cmake --build --preset linux-clang-release -- -k 0
+
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-clang-release -LE ui -j2
+
+      - name: Test the window
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-clang-release -L ui
+
+      - name: Pack
+        run: bash packaging/linux/build_appimage.sh build/linux-clang-release "$FFMPEG_ROOT"
+
+      - name: Start the AppImage
+        run: |
+          unset LD_LIBRARY_PATH
+          export VIDEO=$PWD/tests/media/phase3_anime_chapters_dual_ass.mkv
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+            build/package/KoyukiPlay-*.AppImage "$VIDEO" & player=$!
+            sleep 5
+            kill -0 $player
+            import -window root build/package/started.png
+            kill $player'
+
+      - name: Keep the AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: KoyukiPlay-linux
+          path: build/package/*.AppImage
+          if-no-files-found: error
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: |
+            build/linux-clang-release/tests/ui_shots
+            build/package/started.png
+          if-no-files-found: ignore

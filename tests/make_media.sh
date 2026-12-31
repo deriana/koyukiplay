@@ -20,8 +20,9 @@ ff -f lavfi -i "$(picture 24 3)" -f lavfi -i "$(tone 440 3)" \
     -c:v libx264 -preset ultrafast -profile:v high10 -pix_fmt yuv420p10le \
     -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -ac 2 phase2_h264_hi10p.mkv
 ff -f lavfi -i "$(picture 24 3)" -f lavfi -i "$(tone 440 3)" \
-    -c:v libx265 -preset ultrafast "${quiet[@]}" -pix_fmt yuv420p10le \
-    -colorspace bt2020nc -color_primaries bt2020 -color_trc smpte2084 -c:a libopus -ac 2 \
+    -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le \
+    -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc \
+    -c:a libopus -ac 2 \
     phase2_hevc_10bit_p010.mkv
 
 cat > chapters.ffmeta <<'EOF'

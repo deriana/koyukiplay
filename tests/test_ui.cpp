@@ -1000,11 +1000,17 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
         SDL_GetWindowSize(window, &result.w, &result.h);
         return result;
     };
+    // Elsewhere than on Windows, windows change a little later.
+    const auto settle = [&] {
+        (void)SDL_SyncWindow(window);
+        ui.frames(5);
+    };
+    settle();
     const SDL_Rect before = rect();
     REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
 
     ui.key(SDLK_P);
-    ui.frames(5);
+    settle();
     REQUIRE(has(SDL_WINDOW_BORDERLESS));
     REQUIRE(has(SDL_WINDOW_ALWAYS_ON_TOP));
     const SDL_Rect tiny = rect();
@@ -1031,7 +1037,7 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
     REQUIRE(has(SDL_WINDOW_ALWAYS_ON_TOP));
 
     ui.key(SDLK_ESCAPE);
-    ui.frames(5);
+    settle();
     REQUIRE_FALSE(has(SDL_WINDOW_BORDERLESS));
     REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
     const SDL_Rect after = rect();
@@ -1044,7 +1050,7 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
     REQUIRE(ui.run_until([&] { return has(SDL_WINDOW_FULLSCREEN); }));
     ui.key(SDLK_F);
     REQUIRE(ui.run_until([&] { return !has(SDL_WINDOW_FULLSCREEN); }));
-    ui.frames(5);
+    settle();
     const SDL_Rect last = rect();
     REQUIRE(SDL_RectsEqual(&last, &before));
 }

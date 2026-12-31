@@ -104,9 +104,9 @@ void PlayerApp::shape_floating_window(int right, int bottom, int width) {
     }
     const int height = static_cast<int>(std::lround(width / floating_aspect_));
     const auto ratio = static_cast<float>(floating_aspect_);
-    SDL_SetWindowAspectRatio(window, 0.0f, 0.0f);
-    SDL_SetWindowSize(window, width, height);
+    // The size comes last, because setting the ratio also asks for the size from before.
     SDL_SetWindowAspectRatio(window, ratio, ratio);
+    SDL_SetWindowSize(window, width, height);
     SDL_SetWindowPosition(window, right - width, bottom - height);
 }
 

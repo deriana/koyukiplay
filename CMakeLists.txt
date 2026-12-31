@@ -244,7 +244,9 @@ endfunction()
 # ---------------------------------------------------------------------------
 # Phase 2: SDL3, Vulkan 1.3 (Vulkan-Headers + volk), SPIR-V Shaders, Dear ImGui
 # ---------------------------------------------------------------------------
-find_package(SDL3 QUIET)
+# Before 3.4.18, SDL divides by zero on Wayland when the scale of a display changes from below 1,
+# such as 0.67, to 1.
+find_package(SDL3 3.4.18 QUIET)
 if(NOT SDL3_FOUND)
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -254,7 +256,7 @@ if(NOT SDL3_FOUND)
     FetchContent_Declare(
         SDL3
         GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-        GIT_TAG release-3.2.10
+        GIT_TAG release-3.4.22
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(SDL3)

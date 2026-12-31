@@ -63,6 +63,15 @@ public:
         if (res.is_err()) {
             SKIP("No window with Vulkan 1.3 here: " << res.error().message);
         }
+        // Somebody may be typing while the window of the test is in front.
+        SDL_SetEventFilter(
+            [](void*, SDL_Event* event) {
+                const bool key = event->type == SDL_EVENT_KEY_DOWN ||
+                                 event->type == SDL_EVENT_KEY_UP;
+                return event->type != SDL_EVENT_TEXT_INPUT &&
+                       (!key || event->key.which == kMadeUpKeyboard);
+            },
+            nullptr);
         frames(3);
     }
 
@@ -111,6 +120,7 @@ public:
         SDL_Event event{};
         event.type = SDL_EVENT_KEY_DOWN;
         event.key.windowID = SDL_GetWindowID(app.window());
+        event.key.which = kMadeUpKeyboard;
         event.key.key = code;
         event.key.mod = mod;
         event.key.down = true;
@@ -173,6 +183,8 @@ private:
             wheel_ = 0.0f;
         }
     }
+
+    static constexpr SDL_KeyboardID kMadeUpKeyboard = 0x4B6F;
 
     ImVec2 mouse_{-1.0f, -1.0f};
     std::vector<std::pair<int, bool>> buttons_{};
@@ -498,6 +510,7 @@ TEST_CASE("The picture on screen can be read back", "[ui]") {
                 .is_ok());
     ui.frames(3);
 }
+
 TEST_CASE("A double click switches to fullscreen and back without pausing", "[ui]") {
     const ConfigFolder folder;
     Driver ui(folder.config());

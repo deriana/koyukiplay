@@ -926,6 +926,27 @@ TEST_CASE("The statistics show what the interface costs", "[ui]") {
     (void)ui.shot("37_statistics");
 }
 
+TEST_CASE("An arrow skips ten seconds and three with Shift", "[ui]") {
+    REQUIRE_MEDIA("long.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("long.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    ui.key(SDLK_SPACE);
+    const double start = ui.position_s();
+    const auto reaches = [&](double seconds) {
+        return ui.run_until([&] { return std::abs(ui.position_s() - seconds) < 0.5; });
+    };
+    ui.key(SDLK_RIGHT);
+    REQUIRE(reaches(start + 10.0));
+    ui.key(SDLK_RIGHT, SDL_KMOD_LSHIFT);
+    REQUIRE(reaches(start + 13.0));
+    ui.key(SDLK_LEFT);
+    REQUIRE(reaches(start + 3.0));
+    ui.key(SDLK_LEFT, SDL_KMOD_LSHIFT);
+    REQUIRE(reaches(start));
+}
+
 TEST_CASE("Ctrl with an arrow skips one minute", "[ui]") {
     REQUIRE_MEDIA("long.mkv");
     const ConfigFolder folder;

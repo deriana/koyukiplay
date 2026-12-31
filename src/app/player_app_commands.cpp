@@ -508,16 +508,16 @@ void PlayerApp::run_command(const Action& action) {
             show_position();
             break;
         case Command::SeekBackward:
-            seek_by(-5 * kNsPerSec);
+            seek_by(-10 * kNsPerSec);
             break;
         case Command::SeekForward:
-            seek_by(5 * kNsPerSec);
+            seek_by(10 * kNsPerSec);
             break;
         case Command::SeekBackwardShort:
-            seek_by(-kNsPerSec);
+            seek_by(-3 * kNsPerSec);
             break;
         case Command::SeekForwardShort:
-            seek_by(kNsPerSec);
+            seek_by(3 * kNsPerSec);
             break;
         case Command::SeekBackwardLong:
             seek_by(-60 * kNsPerSec);

@@ -72,7 +72,7 @@ During playback the picture stays clear: move the mouse to the bottom for the co
 | `P`, `Ctrl+T` | Floating window, always on top |
 | Right click | Menu |
 | Wheel, `Up` / `Down`, `M` | Volume, mute |
-| `Left` / `Right` | Seek ±5 s (`Shift` ±1 s, `Ctrl` ±1 min) |
+| `Left` / `Right` | Seek ±10 s (`Shift` ±3 s, `Ctrl` ±1 min) |
 | `Ctrl+Shift` with `Left` / `Right` | Previous / next file |
 | `PgUp` / `PgDn` | Next / previous chapter |
 | `,` / `.` | Previous / next picture |

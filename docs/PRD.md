@@ -41,7 +41,7 @@ Mengikuti karakter **`koyukishell`** (monokrom bersih, cepat, ramah tiling WM se
 - **Mouse:** klik dua kali untuk fullscreen (satu klik tidak menjeda), scroll untuk volume (`Ctrl`+scroll untuk zoom), seret file atau folder ke jendela untuk membuka.
 - **Keyboard:** semua tombol bisa diganti di Settings > Keys; `F1` menampilkan daftarnya. Bawaan:
   - `Space`: Play / Pause; `Home`: dari awal
-  - `←` / `→`: Seek ±5 detik (`Shift` untuk ±1 detik, `Ctrl` untuk ±1 menit, `Ctrl+Shift` untuk file sebelumnya / berikutnya)
+  - `←` / `→`: Seek ±10 detik (`Shift` untuk ±3 detik, `Ctrl` untuk ±1 menit, `Ctrl+Shift` untuk file sebelumnya / berikutnya)
   - `,` / `.`: mundur / maju satu gambar; `B`: tandai awal dan akhir bagian yang diulang (A-B)
   - `↑` / `↓`: Volume ±5% (0-125%); `M`: Mute
   - `Ctrl+O`: Buka file; `Ctrl+Shift+O`: Muat subtitle; `L`: Playlist; `Ctrl+P`: Settings

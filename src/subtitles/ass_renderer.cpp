@@ -139,6 +139,11 @@ void composite_ass_image(const ASS_Image& img, SubtitleOverlay& dst) noexcept {
     }
 }
 
+// libass before 0.17.2 takes char* here, although it only reads the text.
+[[nodiscard]] char* ass_text(std::span<const uint8_t> bytes) noexcept {
+    return const_cast<char*>(reinterpret_cast<const char*>(bytes.data()));
+}
+
 } // namespace
 
 struct AssRenderer::Impl {
@@ -228,10 +233,10 @@ core::Result<void> AssRenderer::open_track(std::span<const uint8_t> codec_privat
 
     if (is_ass && !codec_private.empty()) {
         ass_process_codec_private(track.get(),
-                                  reinterpret_cast<const char*>(codec_private.data()),
+                                  ass_text(codec_private),
                                   static_cast<int>(codec_private.size()));
     } else {
-        const std::string hdr = make_default_ass_header(video_width, video_height);
+        std::string hdr = make_default_ass_header(video_width, video_height);
         ass_process_codec_private(track.get(), hdr.data(), static_cast<int>(hdr.size()));
     }
 
@@ -275,11 +280,11 @@ void AssRenderer::process_packet(std::span<const uint8_t> payload,
         const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size());
         if (text.starts_with("Dialogue:")) {
             ass_process_data(impl_->track.get(),
-                             reinterpret_cast<const char*>(payload.data()),
+                             ass_text(payload),
                              static_cast<int>(payload.size()));
         } else {
             ass_process_chunk(impl_->track.get(),
-                              reinterpret_cast<const char*>(payload.data()),
+                              ass_text(payload),
                               static_cast<int>(payload.size()),
                               pts_ms,
                               dur_ms);

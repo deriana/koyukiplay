@@ -38,8 +38,6 @@ private:
     std::unique_ptr<Impl> impl_;
 
     AudioSpec spec_{};
-    AudioRenderCallback callback_{nullptr};
-    void* user_data_{nullptr};
     int64_t latency_ns_{0};
     std::atomic<bool> running_{false};
 };

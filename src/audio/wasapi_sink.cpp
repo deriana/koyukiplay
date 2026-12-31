@@ -316,8 +316,6 @@ core::Result<void> WasapiSink::open(AudioSpec spec,
 
     spec_ = spec;
     spec_.period_frames = impl->buffer_frames;
-    callback_ = callback;
-    user_data_ = user_data;
     impl_ = std::move(impl);
     core::Logger::info("audio.wasapi", "opened native event-driven WASAPI audio sink");
     return core::Result<void>::ok();
@@ -365,8 +363,6 @@ void WasapiSink::stop() noexcept {
 void WasapiSink::close() noexcept {
     stop();
     impl_.reset();
-    callback_ = nullptr;
-    user_data_ = nullptr;
     latency_ns_ = 0;
 }
 

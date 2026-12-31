@@ -78,8 +78,6 @@ public:
 
     MediaSource(const MediaSource&) = delete;
     MediaSource& operator=(const MediaSource&) = delete;
-    MediaSource(MediaSource&&) noexcept = default;
-    MediaSource& operator=(MediaSource&&) noexcept = default;
 
     [[nodiscard]] core::Result<MediaInfo> open(std::string_view utf8_path);
     void close() noexcept;

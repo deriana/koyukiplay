@@ -1018,6 +1018,11 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
         (void)SDL_SyncWindow(window);
         ui.frames(5);
     };
+    const auto require_same = [](const SDL_Rect& a, const SDL_Rect& b) {
+        INFO("from " << b.x << "," << b.y << " " << b.w << "x" << b.h << " to " << a.x << "," << a.y
+                     << " " << a.w << "x" << a.h);
+        REQUIRE(SDL_RectsEqual(&a, &b));
+    };
     settle();
     const SDL_Rect before = rect();
     REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
@@ -1053,8 +1058,7 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
     settle();
     REQUIRE_FALSE(has(SDL_WINDOW_BORDERLESS));
     REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
-    const SDL_Rect after = rect();
-    REQUIRE(SDL_RectsEqual(&after, &before));
+    require_same(rect(), before);
     // The small size is not the one to open with next time.
     REQUIRE(ui.app.settings().window_width == before.w);
 
@@ -1064,6 +1068,5 @@ TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]"
     ui.key(SDLK_F);
     REQUIRE(ui.run_until([&] { return !has(SDL_WINDOW_FULLSCREEN); }));
     settle();
-    const SDL_Rect last = rect();
-    REQUIRE(SDL_RectsEqual(&last, &before));
+    require_same(rect(), before);
 }

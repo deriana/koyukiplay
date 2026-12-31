@@ -149,6 +149,7 @@ void PlayerApp::set_floating(bool floating) {
         SDL_SetWindowHitTest(window, nullptr, nullptr);
         SDL_SetWindowAspectRatio(window, 0.0f, 0.0f);
         SDL_SetWindowBordered(window, true);
+        SDL_SyncWindow(window); // X11 needs the size of the frame to place the window.
         set_normal_minimum_size();
         SDL_SetWindowSize(window, normal_rect_.w, normal_rect_.h);
         SDL_SetWindowPosition(window, normal_rect_.x, normal_rect_.y);

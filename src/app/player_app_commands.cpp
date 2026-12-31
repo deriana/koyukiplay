@@ -2,7 +2,6 @@
 #include "app/player_app.hpp"
 
 #include "app/file_types.hpp"
-#include "app/fullscreen_switch.hpp"
 #include "app/image_writer.hpp"
 #include "app/media_files.hpp"
 #include "app/screenshot.hpp"
@@ -29,7 +28,6 @@ constexpr double kZoomStep = 0.1;
 constexpr int64_t kDelayStepNs = 50'000'000LL;
 constexpr const char* kSettingsFile = "settings.txt";
 constexpr const char* kHistoryFile = "history.txt";
-constexpr uint64_t kSaveDelayMs = 2000;
 constexpr size_t kMaxSettingsBytes = 256 * 1024;
 constexpr size_t kMaxHistoryBytes = 4 * 1024 * 1024;
 
@@ -337,19 +335,11 @@ void PlayerApp::apply_settings() {
     options.prefer_zero_copy = renderer_.d3d11_interop_supported();
     session_.set_playback_options(options);
 
-    save_settings_at_ms_ = SDL_GetTicks() + kSaveDelayMs;
+    save_settings_soon();
 }
 
-void PlayerApp::remember_window_size() {
-    const SDL_WindowFlags flags = SDL_GetWindowFlags(window_.get());
-    if ((flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0) {
-        return;
-    }
-    settings_.window_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-    if (!settings_.window_maximized) {
-        (void)SDL_GetWindowSize(
-            window_.get(), &settings_.window_width, &settings_.window_height);
-    }
+void PlayerApp::save_settings_soon() noexcept {
+    constexpr uint64_t kSaveDelayMs = 2000;
     save_settings_at_ms_ = SDL_GetTicks() + kSaveDelayMs;
 }
 
@@ -379,8 +369,12 @@ void PlayerApp::handle_key(const SDL_KeyboardEvent& key) {
         return;
     }
     if (key.key == SDLK_ESCAPE) {
-        if (!key.repeat && !(ui_ready_ && ui_.close_top()) && is_fullscreen()) {
-            toggle_fullscreen();
+        if (!key.repeat && !(ui_ready_ && ui_.close_top())) {
+            if (is_fullscreen()) {
+                toggle_fullscreen();
+            } else {
+                set_floating(false);
+            }
         }
         return;
     }
@@ -643,8 +637,17 @@ void PlayerApp::run_command(const Action& action) {
         case Command::ToggleFullscreen:
             toggle_fullscreen();
             break;
+        case Command::ToggleFloating:
+            set_floating(!floating_);
+            break;
+        case Command::ToggleOnTop:
+            toggle_on_top();
+            break;
+        case Command::BeginMovingWindow:
+            begin_moving_window();
+            break;
         case Command::FitWindow:
-            if (!is_fullscreen()) {
+            if (!is_fullscreen() && !floating_) {
                 SDL_RestoreWindow(window_.get());
                 fit_window_to_video();
             }
@@ -869,19 +872,6 @@ void PlayerApp::show_track(const char* kind,
                        : !language.empty() ? language.c_str()
                                            : "unknown language";
     ui_.show_message(MessageText("%s %d: %s", kind, index + 1, name));
-}
-
-bool PlayerApp::is_fullscreen() const noexcept {
-    return (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN) != 0;
-}
-
-void PlayerApp::toggle_fullscreen() {
-    const bool leaving = is_fullscreen();
-    {
-        const FullscreenSwitch quiet(window_.get(), leaving && settings_.window_maximized);
-        SDL_SetWindowFullscreen(window_.get(), !leaving);
-    }
-    renderer_.notify_resize(0, 0);
 }
 
 void PlayerApp::allow_screen_saver(bool allow) {

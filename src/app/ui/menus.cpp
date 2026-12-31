@@ -89,6 +89,8 @@ void PlayerUi::draw_context_menu(const UiView& view, ActionList& actions) {
                      Command::ToggleFullscreen,
                      true,
                      view.fullscreen);
+        command_item(view, actions, Command::ToggleFloating, true, view.floating);
+        command_item(view, actions, Command::ToggleOnTop, true, view.on_top);
         ImGui::Separator();
         draw_menus(view, actions);
         ImGui::EndPopup();
@@ -196,7 +198,12 @@ void PlayerUi::draw_menus(const UiView& view, ActionList& actions) {
     }
     if (ImGui::BeginMenu("Video")) {
         command_item(view, actions, Command::ToggleFullscreen, true, view.fullscreen);
-        command_item(view, actions, Command::FitWindow, media && !view.fullscreen);
+        command_item(view, actions, Command::ToggleFloating, true, view.floating);
+        command_item(view, actions, Command::ToggleOnTop, true, view.on_top);
+        command_item(view,
+                     actions,
+                     Command::FitWindow,
+                     media && !view.fullscreen && !view.floating);
         ImGui::Separator();
         if (ImGui::BeginMenu("Upscaler")) {
             constexpr std::array<const char*, 3> kNames = {

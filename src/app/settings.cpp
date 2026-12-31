@@ -40,6 +40,9 @@ template <typename S, typename F> void for_each_setting(S& s, F&& f) {
     f("window_width", s.window_width, 0, 16384);
     f("window_height", s.window_height, 0, 16384);
     f("window_maximized", s.window_maximized, false, true);
+    f("always_on_top", s.always_on_top, false, true);
+    f("floating_on_top", s.floating_on_top, false, true);
+    f("floating_width", s.floating_width, 0, 16384);
 }
 
 template <typename T> void append_value(std::string& out, const T& value) {

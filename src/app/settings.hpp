@@ -40,6 +40,9 @@ struct Settings {
     int window_width{0};
     int window_height{0};
     bool window_maximized{false};
+    bool always_on_top{false};
+    bool floating_on_top{true}; // The same for the floating window
+    int floating_width{0};      // 0 until it has been used once
 
     KeyMap keys{};
 };

@@ -30,7 +30,7 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
         ImGui::ClosePopupToLevel(0, true);
     }
     update_visibility(view);
-    handle_video_mouse(actions);
+    handle_video_mouse(view, actions);
 
     insets_ = {};
     draw_playlist(view, actions);
@@ -40,7 +40,11 @@ void PlayerUi::draw(const UiView& view, ActionList& actions) {
     }
     if (menu_bar_.visible()) {
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, menu_bar_.alpha);
-        draw_menu_bar(view, actions);
+        if (view.floating) {
+            draw_floating_bar(view, actions);
+        } else {
+            draw_menu_bar(view, actions);
+        }
         ImGui::PopStyleVar();
     }
     if (control_bar_.visible()) {
@@ -75,7 +79,7 @@ void PlayerUi::update_visibility(const UiView& view) {
     // covers neither the picture nor its subtitles.
     const bool picture = view.has_media() && view.session.media_info().width > 0;
     const bool always = view.state != PlayerState::Playing || !picture ||
-                        view.settings.always_show_controls;
+                        (view.settings.always_show_controls && !view.floating);
     const float x = io.MousePos.x - viewport.Pos.x;
     const float y = io.MousePos.y - viewport.Pos.y;
     const bool inside = x >= 0.0f && y >= 0.0f && x < viewport.Size.x && y < viewport.Size.y;
@@ -96,13 +100,16 @@ void PlayerUi::update_visibility(const UiView& view) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     }
 }
-void PlayerUi::handle_video_mouse(ActionList& actions) {
+
+void PlayerUi::handle_video_mouse(const UiView& view, ActionList& actions) {
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureMouse) {
         return;
     }
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         actions.push_back({Command::ToggleFullscreen});
+    } else if (view.floating && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        actions.push_back({Command::BeginMovingWindow});
     }
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         ImGui::OpenPopup("##context");

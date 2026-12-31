@@ -38,6 +38,8 @@ constexpr std::array<CommandInfo, kKeyCommandCount> kCommands = {{
     {"audio_delay_up", "Sound later", "K", true},
     {"audio_delay_down", "Sound earlier", "J", true},
     {"fullscreen", "Fullscreen", "F", false},
+    {"floating", "Floating window", "P", false},
+    {"always_on_top", "Always on top", "Ctrl+T", false},
     {"next_upscaler", "Next upscaler", "V", false},
     {"smooth_motion", "Smooth motion", "T", false},
     {"fit_window", "Fit window to video", "Ctrl+1", false},

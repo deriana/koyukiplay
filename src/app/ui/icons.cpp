@@ -66,6 +66,13 @@ struct IconShape {
                     "7L17.5 9M17.5 15L19.5 17L17.5 19"),
          VectorPath("")},
         /* Close */ {VectorPath("M7 7L17 17M17 7L7 17"), VectorPath("")},
+        /* Floating */
+        {VectorPath("M9.5 18.5H6A2.5 2.5 0 0 1 3.5 16V8A2.5 2.5 0 0 1 6 5.5H18A2.5 2.5 0 0 1 20.5 "
+                    "8V10M12.5 13H20.5V18.5H12.5Z"),
+         VectorPath("M12.5 13H20.5V18.5H12.5Z")},
+        /* Pin */
+        {VectorPath("M8.5 4.5H15.5M9.8 4.5V10L7 13.8H17L14.2 10V4.5M12 13.8V19.8"),
+         VectorPath("")},
     }};
     return shapes;
 }

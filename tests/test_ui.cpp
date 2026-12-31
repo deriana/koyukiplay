@@ -1,3 +1,13 @@
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 // Drives the real window with made-up input and looks at the result. Pictures of every step are
 // written to KOYUKI_UI_SHOTS_DIR. Needs a desktop and a GPU with Vulkan 1.3; skipped otherwise.
 #include "app/image_writer.hpp"
@@ -410,7 +420,7 @@ TEST_CASE("Menus open, act and close with Escape", "[ui]") {
     REQUIRE_FALSE(any_popup());
     REQUIRE(ui.app.session().state() == PlayerState::Playing);
 
-    ui.click(ui.width() - 81.0f, ui.buttons_y());
+    ui.click(ui.width() - 125.0f, ui.buttons_y());
     ui.frames(10);
     REQUIRE(any_popup());
     (void)ui.shot("09_subtitles");
@@ -564,7 +574,7 @@ TEST_CASE("The playlist sits beside the video", "[ui]") {
     REQUIRE(ui.app.settings().repeat == koyuki::app::RepeatMode::All);
     ui.key(SDLK_S, SDL_KMOD_LCTRL);
     REQUIRE(ui.app.settings().shuffle);
-    ui.click(ui.width() - 125.0f, ui.buttons_y());
+    ui.click(ui.width() - 169.0f, ui.buttons_y());
     REQUIRE_FALSE(ui.app.ui().playlist_visible());
     ui.frames(3);
     REQUIRE(ui.app.renderer().video_area_width() == 1100);
@@ -633,7 +643,7 @@ TEST_CASE("Subtitle files are loaded by name, by hand and with a delay", "[ui]")
     REQUIRE(engine.stats().subtitle_delay_ns == 100'000'000);
     ui.key(SDLK_J);
     REQUIRE(engine.stats().audio_delay_ns == -50'000'000);
-    ui.click(ui.width() - 81.0f, ui.buttons_y());
+    ui.click(ui.width() - 125.0f, ui.buttons_y());
     ui.frames(10);
     (void)ui.shot("22_subtitle_menu");
 }
@@ -777,7 +787,7 @@ TEST_CASE("The settings window changes settings and keys", "[ui]") {
         Driver ui(folder.config());
         ui.open(anime());
         REQUIRE(ui.wait_for_picture());
-        ui.click(ui.width() - 169.0f, ui.buttons_y());
+        ui.click(ui.width() - 213.0f, ui.buttons_y());
         ui.frames(20);
         const ImGuiWindow* panel = ImGui::FindWindowByName("Settings");
         REQUIRE(panel != nullptr);
@@ -934,4 +944,107 @@ TEST_CASE("Leaving fullscreen brings back a maximized window without a detour", 
     ui.frames(5);
     REQUIRE(same(rect(), restored));
 }
+
+TEST_CASE("The picture follows the window while Windows holds up the events", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("sync.mkv"));
+    REQUIRE(ui.wait_for_picture());
+
+    // Runs after the watcher of the player: by then the picture must have the new size.
+    struct Watch {
+        PlayerApp& app;
+        int resizes{0};
+        int behind{0};
+        static bool SDLCALL see(void* data, SDL_Event* event) {
+            auto& self = *static_cast<Watch*>(data);
+            if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                ++self.resizes;
+                self.behind += self.app.renderer().swapchain_width() !=
+                                       static_cast<uint32_t>(event->window.data1)
+                                   ? 1
+                                   : 0;
+            }
+            return true;
+        }
+    } watch{ui.app};
+    const auto hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(ui.app.window()),
+                               SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+                               nullptr));
+    REQUIRE(SDL_AddEventWatch(&Watch::see, &watch));
+    // As with the buttons in the title bar
+    REQUIRE(PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0) != FALSE);
+    const bool maximized = ui.run_until([&] { return watch.resizes == 1; });
+    REQUIRE(PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0) != FALSE);
+    const bool restored = ui.run_until([&] { return watch.resizes == 2; });
+    SDL_RemoveEventWatch(&Watch::see, &watch);
+    REQUIRE(maximized);
+    REQUIRE(restored);
+    REQUIRE(watch.behind == 0);
+}
 #endif
+
+TEST_CASE("The floating window stays on top in the corner and goes back", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("sync.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    SDL_Window* window = ui.app.window();
+    const auto has = [&](SDL_WindowFlags flag) { return (SDL_GetWindowFlags(window) & flag) != 0; };
+    const auto rect = [&] {
+        SDL_Rect result{};
+        SDL_GetWindowPosition(window, &result.x, &result.y);
+        SDL_GetWindowSize(window, &result.w, &result.h);
+        return result;
+    };
+    const SDL_Rect before = rect();
+    REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
+
+    ui.key(SDLK_P);
+    ui.frames(5);
+    REQUIRE(has(SDL_WINDOW_BORDERLESS));
+    REQUIRE(has(SDL_WINDOW_ALWAYS_ON_TOP));
+    const SDL_Rect tiny = rect();
+    const auto& info = ui.app.session().media_info();
+    REQUIRE(tiny.w < before.w);
+    REQUIRE(std::abs(static_cast<double>(tiny.w) / tiny.h -
+                     static_cast<double>(info.width) / info.height) < 0.02);
+    SDL_Rect room{};
+    REQUIRE(SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room));
+    REQUIRE(tiny.x + tiny.w <= room.x + room.w);
+    REQUIRE(tiny.y + tiny.h <= room.y + room.h);
+    REQUIRE(tiny.x + tiny.w > room.x + room.w - 100);
+
+    // The pin is the first of the three buttons at the top right.
+    ui.move(ui.width() - 105.0f, 22.0f);
+    ui.frames(20);
+    REQUIRE(ui.app.ui().menu_bar_visible());
+    (void)ui.shot("40_floating");
+    ui.click(ui.width() - 105.0f, 22.0f);
+    ui.frames(2);
+    REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
+    REQUIRE_FALSE(ui.app.settings().floating_on_top);
+    ui.key(SDLK_T, SDL_KMOD_LCTRL);
+    REQUIRE(has(SDL_WINDOW_ALWAYS_ON_TOP));
+
+    ui.key(SDLK_ESCAPE);
+    ui.frames(5);
+    REQUIRE_FALSE(has(SDL_WINDOW_BORDERLESS));
+    REQUIRE_FALSE(has(SDL_WINDOW_ALWAYS_ON_TOP));
+    const SDL_Rect after = rect();
+    REQUIRE(SDL_RectsEqual(&after, &before));
+    // The small size is not the one to open with next time.
+    REQUIRE(ui.app.settings().window_width == before.w);
+
+    ui.key(SDLK_P);
+    ui.key(SDLK_F);
+    REQUIRE(ui.run_until([&] { return has(SDL_WINDOW_FULLSCREEN); }));
+    ui.key(SDLK_F);
+    REQUIRE(ui.run_until([&] { return !has(SDL_WINDOW_FULLSCREEN); }));
+    ui.frames(5);
+    const SDL_Rect last = rect();
+    REQUIRE(SDL_RectsEqual(&last, &before));
+}

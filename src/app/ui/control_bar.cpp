@@ -24,7 +24,7 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
     const ImVec2 max(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y);
 
     ImDrawList& behind = *ImGui::GetBackgroundDrawList();
-    if (view.settings.always_show_controls) {
+    if (view.settings.always_show_controls && !view.floating) {
         insets_.bottom = height;
         behind.AddRectFilled(min, max, faded(color::kShade));
     } else {
@@ -124,6 +124,16 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
                     view.key(Command::ToggleFullscreen))) {
         actions.push_back({Command::ToggleFullscreen});
     }
+    if (!view.floating && viewport.Size.x > px(540.0f)) {
+        place(px(kButton));
+        if (icon_button("##floating",
+                        Icon::Floating,
+                        kButton,
+                        "Floating window",
+                        view.key(Command::ToggleFloating))) {
+            actions.push_back({Command::ToggleFloating});
+        }
+    }
 
     const auto& tracks = view.session.engine().subtitle_tracks();
     const bool subtitles_on = view.has_media() && view.stats.active_subtitle_track >= 0;
@@ -142,8 +152,12 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         ImGui::EndPopup();
     }
 
-    place(px(kButton));
-    if (icon_button("##playlist",
+    // Panels do not fit in the floating window; the menus still lead to them.
+    if (!view.floating) {
+        place(px(kButton));
+    }
+    if (!view.floating &&
+        icon_button("##playlist",
                     Icon::Playlist,
                     kButton,
                     "Playlist",
@@ -153,8 +167,11 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         actions.push_back({Command::TogglePlaylist});
     }
 
-    place(px(kButton));
-    if (icon_button("##settings",
+    if (!view.floating) {
+        place(px(kButton));
+    }
+    if (!view.floating &&
+        icon_button("##settings",
                     Icon::Settings,
                     kButton,
                     "Settings",
@@ -167,7 +184,7 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
     char speed[16];
     std::snprintf(speed, sizeof(speed), "%.2fx", view.stats.speed);
     const float speed_width = ImGui::CalcTextSize("0.00x").x + px(16.0f);
-    if (viewport.Size.x > px(560.0f)) {
+    if (viewport.Size.x > px(view.floating ? 560.0f : 600.0f)) {
         place(speed_width);
         ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_Button));
@@ -188,6 +205,55 @@ void PlayerUi::draw_control_bar(const UiView& view, ActionList& actions) {
         ImGui::PopStyleColor(3);
     }
 
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
+void PlayerUi::draw_floating_bar(const UiView& view, ActionList& actions) {
+    constexpr float kSize = 32.0f;
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    const float height = px(kSize + 12.0f);
+    const ImVec2 min = viewport.Pos;
+    draw_vertical_gradient(*ImGui::GetBackgroundDrawList(),
+                           min,
+                           ImVec2(min.x + viewport.Size.x, min.y + height + px(20.0f)),
+                           faded(color::kShade, 0.9f),
+                           color::kShade & ~IM_COL32_A_MASK);
+
+    // As wide as the buttons, so that the rest still moves the window.
+    const float width = px(3.0f * kSize + 2.0f * kGap + 16.0f);
+    ImGui::SetNextWindowPos(ImVec2(min.x + viewport.Size.x - width, min.y));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, px(8.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::Begin("##floating_bar",
+                 nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (icon_button("##pin",
+                    Icon::Pin,
+                    kSize,
+                    view.on_top ? "Unpin" : "Pin on top of other windows",
+                    view.key(Command::ToggleOnTop),
+                    true,
+                    view.on_top ? IconStyle::Active : IconStyle::Plain)) {
+        actions.push_back({Command::ToggleOnTop});
+    }
+    ImGui::SameLine(0.0f, px(kGap));
+    if (icon_button("##normal",
+                    Icon::ExitFullscreen,
+                    kSize,
+                    "Back to the normal window",
+                    view.key(Command::ToggleFloating))) {
+        actions.push_back({Command::ToggleFloating});
+    }
+    ImGui::SameLine(0.0f, px(kGap));
+    if (icon_button("##close", Icon::Close, kSize, "Quit", view.key(Command::Quit))) {
+        actions.push_back({Command::Quit});
+    }
     ImGui::End();
     ImGui::PopStyleVar(3);
 }

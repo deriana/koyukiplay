@@ -42,6 +42,8 @@ enum class Command : uint8_t {
     AudioDelayUp,
     AudioDelayDown,
     ToggleFullscreen,
+    ToggleFloating,
+    ToggleOnTop,
     NextUpscaler,
     ToggleInterpolation,
     FitWindow,
@@ -89,6 +91,7 @@ enum class Command : uint8_t {
     ClearHistory,
     RegisterFileTypes,
     UnregisterFileTypes,
+    BeginMovingWindow, // Until the mouse button is released
     ApplySettings,    // The settings were edited in place
 };
 

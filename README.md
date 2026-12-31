@@ -24,15 +24,32 @@ See [docs/PRD.md](docs/PRD.md) for the full product specification, architecture,
 | ![Start screen](docs/ui/home.png) Start screen, with the last files | ![Playlist](docs/ui/playlist.png) Playlist |
 | ![Menu](docs/ui/menu.png) Menus, also on a right click | ![Settings](docs/ui/settings.png) Settings |
 
-## Installing on Windows
+![Floating window](docs/ui/floating.png)
 
-`KoyukiPlay-<version>-setup.exe` installs the player for the current user, without an administrator, with an entry in the Start menu and, if you like, under "Open with". To build it from a Release build (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+The floating window: `P` shrinks the player to a corner of the screen, where the pin keeps it on top of other windows. Drag the picture to move it and the edges to resize it.
+
+## Installing
+
+Get the files from the [latest release](https://github.com/deriana/koyukiplay/releases/latest). The player needs a graphics driver with Vulkan 1.3.
+
+**Windows 10 / 11 (x64).** `KoyukiPlay-<version>-setup.exe` installs the player for the current user, without an administrator, with an entry in the Start menu and, if you like, under "Open with". `KoyukiPlay-<version>-windows-x64.zip` runs without installing. The files are not signed, so Windows may warn before the first start.
+
+**Linux (x86-64, glibc 2.39 or newer, such as Ubuntu 24.04).** The AppImage runs without installing:
+
+```bash
+chmod +x KoyukiPlay-*-x86_64.AppImage
+./KoyukiPlay-*-x86_64.AppImage video.mkv
+```
+
+On Wayland only the compositor can keep a window on top or place it, so there the pin and the corner may have no effect. In Hyprland, use its own `pin` and window rules.
+
+To build the Windows files from a Release build (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1
 ```
 
-The installer ends up in `build\package`. Uninstalling keeps your settings and recent files in `%APPDATA%\KoyukiPlay`. The bundled FFmpeg is under the GPL, version 3; the licenses are installed with the player.
+Both files end up in `build\package`. Uninstalling keeps your settings and recent files in `%APPDATA%\KoyukiPlay`. The bundled FFmpeg is under the GPL, version 3; the licenses are installed with the player.
 
 ## Running the Standalone Player
 
@@ -50,6 +67,7 @@ During playback the picture stays clear: move the mouse to the bottom for the co
 | --- | --- |
 | `Space` | Play / pause |
 | Double click, `F` | Fullscreen |
+| `P`, `Ctrl+T` | Floating window, always on top |
 | Right click | Menu |
 | Wheel, `Up` / `Down`, `M` | Volume, mute |
 | `Left` / `Right` | Seek ±5 s (`Shift` ±1 s, `Ctrl` ±1 min) |

@@ -26,6 +26,8 @@ enum class Icon : uint8_t {
     RepeatOne,
     Shuffle,
     Close,
+    Floating,
+    Pin,
     Count,
 };
 

@@ -79,6 +79,9 @@ private:
     };
 
     void process_event(const SDL_Event& event);
+    // The part of run_frame() that comes after the events.
+    bool draw_frame();
+    static bool SDLCALL draw_during_resize(void* app, SDL_Event* event);
     void handle_key(const SDL_KeyboardEvent& key);
     void handle_file_drop(const SDL_Event& event);
     void open_file_dialog(FileDialog::Kind kind);
@@ -96,6 +99,7 @@ private:
     // Makes the player follow the settings and saves them soon.
     void apply_settings();
     void save_settings();
+    void save_settings_soon() noexcept;
     // Notes where the current file is, for the next time it is opened.
     void remember_position();
     void save_history();
@@ -103,6 +107,17 @@ private:
 
     [[nodiscard]] bool is_fullscreen() const noexcept;
     void toggle_fullscreen();
+    // A small window without a frame in the corner of the screen, on top of the others.
+    void set_floating(bool floating);
+    void shape_floating_window(int right, int bottom, int width);
+    [[nodiscard]] double floating_aspect() const;
+    void update_floating_window();
+    void begin_moving_window();
+    static SDL_HitTestResult SDLCALL floating_edge_at(SDL_Window* window,
+                                                      const SDL_Point* at,
+                                                      void* app);
+    [[nodiscard]] bool is_on_top() const noexcept;
+    void toggle_on_top();
     void change_speed(double speed);
     void change_volume(double volume);
     void change_audio_delay(int64_t delay_ns);
@@ -125,6 +140,8 @@ private:
     void update_display_rate();
     // Window units per design pixel.
     [[nodiscard]] float ui_scale() const;
+    [[nodiscard]] int to_window_units(float length) const;
+    void set_normal_minimum_size();
     void update_ui_scale();
     void update_title();
     void allow_screen_saver(bool allow);
@@ -174,6 +191,14 @@ private:
     bool running_{true};
     bool ui_ready_{false};
     bool window_fitted_{false};
+    bool waiting_for_events_{false}; // Inside SDL_PollEvent() or the like
+
+    bool floating_{false};
+    double floating_aspect_{0.0}; // That the floating window has now
+    SDL_Rect normal_rect_{};      // Of the window before it floated
+    bool normal_maximized_{false};
+    bool moving_window_{false};
+    SDL_FPoint grabbed_at_{}; // Where in the window the mouse holds it
     std::string title_{};
 
     uint64_t fps_window_start_ms_{0};

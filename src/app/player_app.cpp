@@ -37,6 +37,7 @@ PlayerApp::PlayerApp(std::unique_ptr<audio::IAudioSink> audio_sink)
     : session_(std::move(audio_sink)) {}
 
 PlayerApp::~PlayerApp() noexcept {
+    SDL_RemoveEventWatch(&PlayerApp::draw_during_resize, this);
     if (window_) {
         remember_position();
         save_history();
@@ -77,14 +78,11 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
         return core::Error{core::ErrorCode::InternalError, "The window could not be created"};
     }
 
-    const float scale = ui_scale();
-    const auto scaled = [scale](float length) { return static_cast<int>(length * scale + 0.5f); };
-    // Smaller than this, the controls no longer fit.
-    SDL_SetWindowMinimumSize(window_.get(), scaled(480.0f), scaled(270.0f));
+    set_normal_minimum_size();
     // The window opens as it was left; the first time it takes the size of the video.
     window_fitted_ = settings_.window_width > 0 && settings_.window_height > 0;
-    int width = window_fitted_ ? settings_.window_width : scaled(1280.0f);
-    int height = window_fitted_ ? settings_.window_height : scaled(720.0f);
+    int width = window_fitted_ ? settings_.window_width : to_window_units(1280.0f);
+    int height = window_fitted_ ? settings_.window_height : to_window_units(720.0f);
     if (SDL_Rect room{};
         SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_.get()), &room)) {
         width = std::min(width, room.w);
@@ -95,6 +93,7 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
     if (settings_.window_maximized) {
         SDL_MaximizeWindow(window_.get());
     }
+    SDL_SetWindowAlwaysOnTop(window_.get(), settings_.always_on_top);
     SDL_ShowWindow(window_.get());
 
     gpu::VulkanInitConfig vulkan_config{};
@@ -114,6 +113,7 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
         core::Logger::warn("app", "Dear ImGui is unavailable; only the keyboard works");
     }
 
+    (void)SDL_AddEventWatch(&PlayerApp::draw_during_resize, this);
     session_.set_release_pictures([this]() { release_pictures(); });
     apply_settings();
 
@@ -128,20 +128,6 @@ void PlayerApp::release_pictures() noexcept {
     for (FrameHandle& frame : in_flight_frames_) {
         frame.reset();
     }
-}
-
-void PlayerApp::fit_window_to_video() {
-    const demux::MediaInfo& info = session_.media_info();
-    if (info.width <= 0 || info.height <= 0) {
-        return;
-    }
-    const double limit = ui_scale();
-    const double scale = std::min({limit,
-                                   1280.0 * limit / static_cast<double>(info.width),
-                                   720.0 * limit / static_cast<double>(info.height)});
-    SDL_SetWindowSize(window_.get(),
-                      std::max(static_cast<int>(info.width * scale + 0.5), 1),
-                      std::max(static_cast<int>(info.height * scale + 0.5), 1));
 }
 
 float PlayerApp::ui_scale() const {
@@ -239,6 +225,8 @@ void PlayerApp::build_ui(const PlaybackStats& stats) {
                           .aspect = aspect_,
                           .zoom = zoom_,
                           .fullscreen = is_fullscreen(),
+                          .floating = floating_,
+                          .on_top = is_on_top(),
                           .statistics_visible = hud_.is_visible()};
     ui_.draw(view, actions_);
     hud_.draw(session_.filename(),
@@ -269,6 +257,7 @@ void PlayerApp::record_ui(void* vk_command_buffer, void* /*user_data*/) {
 }
 
 bool PlayerApp::run_frame() {
+    waiting_for_events_ = true;
     // Nothing moves while no video plays, so wait for input instead of redrawing at full rate.
     constexpr uint64_t kIdleAfterMs = 1000;
     if (session_.state() != PlayerState::Playing &&
@@ -277,12 +266,18 @@ bool PlayerApp::run_frame() {
     }
     SDL_Event event{};
     while (SDL_PollEvent(&event)) {
+        // Pictures are only drawn from inside SDL while it waits for the user.
+        waiting_for_events_ = false;
         process_event(event);
+        waiting_for_events_ = true;
     }
-    if (!running_) {
-        return false;
-    }
+    waiting_for_events_ = false;
+    return running_ && draw_frame();
+}
+
+bool PlayerApp::draw_frame() {
     take_dialog_result();
+    update_floating_window();
 
     PlaybackEngine& engine = session_.engine();
     engine.on_display_tick(steady_now_ns());

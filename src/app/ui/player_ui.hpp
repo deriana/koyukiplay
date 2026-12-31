@@ -41,6 +41,8 @@ struct UiView {
     size_t aspect{0}; // Index in kAspects
     double zoom{1.0};
     bool fullscreen{false};
+    bool floating{false}; // A small window without a frame
+    bool on_top{false};   // Of other windows
     bool statistics_visible{false};
 
     [[nodiscard]] bool has_media() const noexcept { return session.has_media(); }
@@ -118,7 +120,7 @@ private:
     };
 
     void update_visibility(const UiView& view);
-    void handle_video_mouse(ActionList& actions);
+    void handle_video_mouse(const UiView& view, ActionList& actions);
     void draw_start_screen(const UiView& view, ActionList& actions);
     void draw_recent_files(const UiView& view, ActionList& actions, size_t count);
     void draw_message();
@@ -128,6 +130,8 @@ private:
     void draw_volume(const UiView& view, ActionList& actions, float slider_width);
 
     void draw_menu_bar(const UiView& view, ActionList& actions);
+    // Takes the place of the menu bar and the title bar in the floating window.
+    void draw_floating_bar(const UiView& view, ActionList& actions);
     void draw_context_menu(const UiView& view, ActionList& actions);
     void draw_menus(const UiView& view, ActionList& actions);
     void draw_speed_menu(const UiView& view, ActionList& actions);

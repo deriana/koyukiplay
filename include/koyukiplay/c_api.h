@@ -85,7 +85,7 @@ typedef struct KoyukiSubtitleImage {
     uint64_t generation; /* Changes whenever the pixels change; skip the upload if it did not. */
 } KoyukiSubtitleImage;
 
-/* Returns semantic version string (e.g. "0.1.0"). */
+/* Returns semantic version string (e.g. "1.0.0"). */
 KOYUKI_API const char* koyuki_version(void);
 
 /* Lifecycle: create/destroy engine instance. Destroy is null-safe. */

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(koyukiplay
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "KoyukiPlay native C++20 media playback and SIMD audio DSP engine"
     LANGUAGES C CXX
 )

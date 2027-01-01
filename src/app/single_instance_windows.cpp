@@ -198,6 +198,16 @@ SingleInstance::~SingleInstance() noexcept = default;
 
 SingleInstance::HandOver SingleInstance::hand_over(const std::vector<std::string>& utf8_paths,
                                                    int timeout_ms) const {
+    // Before connecting, because the running player does not wait long for the request.
+    std::string request(kGreeting);
+    for (const std::string& file : utf8_paths) {
+        // The running player may have been started in another folder.
+        std::error_code failed;
+        const std::filesystem::path full = std::filesystem::absolute(path_from_utf8(file), failed);
+        request += failed ? file : path_to_utf8(full);
+        request += '\0';
+    }
+
     const std::wstring path = pipe_path(name_);
     const auto timeout = static_cast<DWORD>(std::max(timeout_ms, 1));
     const ULONGLONG give_up_at = GetTickCount64() + timeout;
@@ -240,14 +250,6 @@ SingleInstance::HandOver SingleInstance::hand_over(const std::vector<std::string
         return HandOver::Nobody;
     }
 
-    std::string request(kGreeting);
-    for (const std::string& file : utf8_paths) {
-        // The running player may have been started in another folder.
-        std::error_code failed;
-        const std::filesystem::path full = std::filesystem::absolute(path_from_utf8(file), failed);
-        request += failed ? file : path_to_utf8(full);
-        request += '\0';
-    }
     // Only the program that the user has just started may bring a window to the front.
     (void)AllowSetForegroundWindow(owner_id);
 

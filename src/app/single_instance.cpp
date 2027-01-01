@@ -127,6 +127,16 @@ SingleInstance::~SingleInstance() noexcept {
 
 SingleInstance::HandOver SingleInstance::hand_over(const std::vector<std::string>& utf8_paths,
                                                    int timeout_ms) const {
+    // Before connecting, because the running player does not wait long for the request.
+    std::string request(kGreeting);
+    for (const std::string& path : utf8_paths) {
+        // The running player may have been started in another folder.
+        std::error_code failed;
+        const std::filesystem::path full = std::filesystem::absolute(path_from_utf8(path), failed);
+        request += failed ? path : path_to_utf8(full);
+        request += '\0';
+    }
+
     const Socket socket(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
     if (socket.get() < 0) {
         return HandOver::Nobody;
@@ -138,15 +148,6 @@ SingleInstance::HandOver SingleInstance::hand_over(const std::vector<std::string
     }
     if (!is_same_user(socket.get())) {
         return HandOver::Nobody;
-    }
-
-    std::string request(kGreeting);
-    for (const std::string& path : utf8_paths) {
-        // The running player may have been started in another folder.
-        std::error_code failed;
-        const std::filesystem::path full = std::filesystem::absolute(path_from_utf8(path), failed);
-        request += failed ? path : path_to_utf8(full);
-        request += '\0';
     }
     if (!send_all(socket.get(), request)) {
         return timed_out() ? HandOver::NoAnswer : HandOver::Nobody;

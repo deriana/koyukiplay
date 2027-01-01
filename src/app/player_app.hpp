@@ -7,6 +7,7 @@
 #include "app/playlist.hpp"
 #include "app/settings.hpp"
 #include "app/single_instance.hpp"
+#include "app/taskbar_buttons.hpp"
 #include "app/telemetry_hud.hpp"
 #include "app/thumbnailer.hpp"
 #include "app/ui/player_ui.hpp"
@@ -66,6 +67,7 @@ public:
     [[nodiscard]] const ui::PlayerUi& ui() const noexcept { return ui_; }
     [[nodiscard]] gpu::VulkanRenderer& renderer() noexcept { return renderer_; }
     [[nodiscard]] SDL_Window* window() const noexcept { return window_.get(); }
+    [[nodiscard]] const TaskbarButtons& taskbar() const noexcept { return taskbar_; }
 
 private:
     using FrameHandle = core::FramePool<decode::VideoFrame>::Handle;
@@ -91,6 +93,7 @@ private:
     void open_file_dialog(FileDialog::Kind kind);
     void take_dialog_result();
     void take_handed_over_files();
+    void update_taskbar();
     // Plays the first file and keeps the playlist, which gets the files that it does not have yet.
     void play_with_playlist(const std::vector<std::string>& utf8_paths);
     void add_files(const std::vector<std::string>& utf8_paths);
@@ -161,6 +164,7 @@ private:
     PlayerAppConfig config_{};
     SdlLibrary sdl_{};
     std::unique_ptr<SDL_Window, SdlWindowDeleter> window_{};
+    TaskbarButtons taskbar_{};
     gpu::VulkanRenderer renderer_{};
     // Presented pictures stay referenced for more refreshes than the renderer has frames in
     // flight, so the decoder never overwrites a surface the GPU is still reading.

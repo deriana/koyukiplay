@@ -347,6 +347,46 @@ TEST_CASE("A second start plays its file in the window that is open", "[ui]") {
 }
 #endif
 
+#if defined(_WIN32)
+TEST_CASE("The buttons on the taskbar control the player, also while it is minimized", "[ui]") {
+    REQUIRE_MEDIA("sync.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    REQUIRE(ui.run_until([&] { return ui.app.taskbar().visible(); }));
+    const VideoFolder videos({"Show 1.mkv", "Show 2.mkv"});
+    ui.open(videos.file("Show 1.mkv"));
+    REQUIRE(ui.wait_for_picture());
+
+    const auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+        SDL_GetWindowProperties(ui.app.window()), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    const auto click = [&](unsigned place) {
+        const unsigned id = koyuki::app::TaskbarButtons::kFirstButtonId + place;
+        constexpr unsigned kClicked = 0x1800; // THBN_CLICKED
+        REQUIRE(PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(id, kClicked), 0) != FALSE);
+        ui.frames(3);
+    };
+    const auto& session = ui.app.session();
+    for (const bool minimized : {false, true}) {
+        INFO("minimized " << minimized);
+        if (minimized) {
+            SDL_MinimizeWindow(ui.app.window());
+            ui.frames(3);
+        }
+        click(1);
+        REQUIRE(session.state() == PlayerState::Paused);
+        click(1);
+        REQUIRE(session.state() == PlayerState::Playing);
+        click(2);
+        REQUIRE(session.filename() == "Show 2.mkv");
+        click(2); // The last one
+        REQUIRE(session.filename() == "Show 2.mkv");
+        click(0);
+        REQUIRE(session.filename() == "Show 1.mkv");
+        REQUIRE(session.state() == PlayerState::Playing);
+    }
+}
+#endif
+
 TEST_CASE("The first video decides the size of a new window", "[ui]") {
     REQUIRE_MEDIA("sync.mkv");
     Driver ui;

@@ -94,6 +94,7 @@ core::Result<void> PlayerApp::initialize(PlayerAppConfig config) {
         SDL_MaximizeWindow(window_.get());
     }
     SDL_SetWindowAlwaysOnTop(window_.get(), settings_.always_on_top);
+    taskbar_.attach(window_.get());
     SDL_ShowWindow(window_.get());
 
     gpu::VulkanInitConfig vulkan_config{};
@@ -281,9 +282,20 @@ bool PlayerApp::run_frame() {
     return running_ && draw_frame();
 }
 
+void PlayerApp::update_taskbar() {
+    for (const Command command : taskbar_.take_clicks()) {
+        run_command({command});
+    }
+    taskbar_.update({.playing = session_.state() == PlayerState::Playing,
+                     .can_play = session_.has_media() || playlist_.current().has_value(),
+                     .can_go_back = playlist_.previous(settings_.repeat).has_value(),
+                     .can_go_on = playlist_.next(settings_.repeat).has_value()});
+}
+
 bool PlayerApp::draw_frame() {
     take_dialog_result();
     take_handed_over_files();
+    update_taskbar();
     update_floating_window();
 
     PlaybackEngine& engine = session_.engine();

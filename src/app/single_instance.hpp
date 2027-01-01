@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -7,8 +8,8 @@
 
 namespace koyuki::app {
 
-// Lets a second start of the player pass its files to the window that is already open. Only works
-// on Linux; elsewhere nobody is ever found and every start opens a window.
+// Lets a second start of the player pass its files to the window that is already open. Works on
+// Windows and Linux; elsewhere nobody is ever found and every start opens a window.
 class SingleInstance {
 public:
     enum class HandOver {
@@ -32,12 +33,18 @@ public:
                                      int timeout_ms = 5000) const;
     // Makes this the running player. Returns false when there is one already.
     bool listen();
-    // What another start has handed over. Costs one system call when there is nothing.
+    // What another start has handed over. Costs at most one system call when there
+    // is nothing.
     [[nodiscard]] std::optional<std::vector<std::string>> take_request();
 
 private:
     std::string name_;
+#if defined(_WIN32)
+    struct Pipe;
+    std::unique_ptr<Pipe> pipe_;
+#else
     int socket_{-1};
+#endif
 };
 
 } // namespace koyuki::app

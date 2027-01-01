@@ -214,7 +214,7 @@ std::optional<std::vector<std::string>> SingleInstance::take_request() {
     return paths;
 }
 
-#else
+#elif !defined(_WIN32) // See single_instance_windows.cpp
 
 std::string SingleInstance::default_name() {
     return {};

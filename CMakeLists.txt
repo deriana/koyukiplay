@@ -382,6 +382,7 @@ if(KOYUKI_BUILD_APP)
         src/app/file_dialog.cpp
         src/app/single_instance.hpp
         src/app/single_instance.cpp
+        src/app/single_instance_windows.cpp
         src/app/image_writer.hpp
         src/app/image_writer.cpp
         src/app/utf8_path.hpp

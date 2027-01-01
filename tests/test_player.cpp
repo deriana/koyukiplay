@@ -9,6 +9,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -184,6 +185,55 @@ TEST_CASE("Dragging the seek bar shows pictures and resumes at the release point
     s.player.end_scrub();
     REQUIRE(s.player.state() == PlayerState::Paused);
     REQUIRE(s.run_until([&] { return s.last_pts_ns >= 5 * kNsPerSec - 20'000'000LL; }));
+}
+
+TEST_CASE("Holding a seek key runs through the file picture by picture", "[player]") {
+    REQUIRE_MEDIA("long.mkv"); // 200 seconds
+    Session s;
+    REQUIRE(s.player.open(media("long.mkv")));
+    REQUIRE(s.run_until([&] { return s.pictures > 3; }));
+
+    const auto position_ns = [&] { return s.player.engine().stats().position_ns; };
+    const auto next_picture = [&] {
+        const int before = s.pictures;
+        return s.run_until([&] { return s.pictures > before; });
+    };
+    s.player.seek_ns(100 * kNsPerSec);
+    REQUIRE(s.run_until([&] { return s.last_pts_ns > 100 * kNsPerSec; }));
+    for (const int64_t step_ns : {10 * kNsPerSec, -3 * kNsPerSec, -10 * kNsPerSec}) {
+        INFO("step " << step_ns);
+        const int64_t start_ns = position_ns();
+        s.player.start_skimming(step_ns);
+        REQUIRE(next_picture());
+        for (int i = 0; i < 4; ++i) {
+            const int64_t before = s.last_pts_ns;
+            REQUIRE(next_picture());
+            REQUIRE((step_ns > 0 ? s.last_pts_ns > before : s.last_pts_ns < before));
+        }
+        REQUIRE(s.player.engine().is_paused());
+        const int64_t reached_ns = position_ns();
+        REQUIRE(std::abs(reached_ns - start_ns - 5 * step_ns) < kNsPerSec / 2);
+
+        // Playback goes on from the time on display, and not from the key frame before it.
+        s.player.end_skimming();
+        REQUIRE_FALSE(s.player.engine().is_paused());
+        REQUIRE(next_picture());
+        REQUIRE(std::abs(s.last_pts_ns - reached_ns) < 200 * kNsPerMs);
+    }
+
+    // It stops at the start of the file, and what was paused stays paused.
+    s.player.pause();
+    s.player.start_skimming(-60 * kNsPerSec);
+    REQUIRE(s.run_until([&] { return position_ns() == 0 && !s.player.engine().is_seeking(); }));
+    s.player.end_skimming();
+    REQUIRE(s.player.state() == PlayerState::Paused);
+    REQUIRE(s.player.engine().is_paused());
+
+    // Any other seek ends it.
+    s.player.start_skimming(10 * kNsPerSec);
+    s.player.seek_ns(50 * kNsPerSec);
+    REQUIRE_FALSE(s.player.is_skimming());
+    REQUIRE(s.run_until([&] { return s.last_pts_ns >= 50 * kNsPerSec - 50 * kNsPerMs; }));
 }
 
 TEST_CASE("PNG files survive a round trip through a Japanese file name", "[player]") {

@@ -192,6 +192,12 @@ void PlayerApp::process_event(const SDL_Event& event) {
         case SDL_EVENT_KEY_DOWN:
             handle_key(event.key);
             break;
+        case SDL_EVENT_KEY_UP:
+            handle_key_up(event.key);
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            session_.end_skimming(); // The key may be released in another window.
+            break;
         case SDL_EVENT_DROP_BEGIN:
         case SDL_EVENT_DROP_FILE:
         case SDL_EVENT_DROP_COMPLETE:
@@ -283,6 +289,9 @@ bool PlayerApp::draw_frame() {
     PlaybackEngine& engine = session_.engine();
     engine.on_display_tick(steady_now_ns());
     session_.update();
+    if (session_.is_skimming()) {
+        show_position();
+    }
     if (session_.state() == PlayerState::Ended && last_state_ != PlayerState::Ended) {
         advance_after_end();
     }

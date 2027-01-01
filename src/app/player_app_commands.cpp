@@ -74,6 +74,26 @@ struct MessageText {
     operator std::string_view() const noexcept { return text; }
 };
 
+// How far a seek command jumps; 0 for every other command.
+[[nodiscard]] int64_t seek_step_ns(Command command) noexcept {
+    switch (command) {
+        case Command::SeekBackward:
+            return -10 * kNsPerSec;
+        case Command::SeekForward:
+            return 10 * kNsPerSec;
+        case Command::SeekBackwardShort:
+            return -3 * kNsPerSec;
+        case Command::SeekForwardShort:
+            return 3 * kNsPerSec;
+        case Command::SeekBackwardLong:
+            return -60 * kNsPerSec;
+        case Command::SeekForwardLong:
+            return 60 * kNsPerSec;
+        default:
+            return 0;
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -466,8 +486,21 @@ void PlayerApp::handle_key(const SDL_KeyboardEvent& key) {
                 break;
         }
     }
+    if (command && key.repeat && seek_step_ns(*command) != 0) {
+        // The system repeats a key faster than pictures can be decoded.
+        skimming_key_ = key.key;
+        session_.start_skimming(seek_step_ns(*command));
+        return;
+    }
     if (command && (!key.repeat || command_info(*command).repeats)) {
         run_command({*command});
+    }
+}
+
+void PlayerApp::handle_key_up(const SDL_KeyboardEvent& key) {
+    if (session_.is_skimming() && key.key == skimming_key_) {
+        session_.end_skimming();
+        show_position();
     }
 }
 
@@ -508,22 +541,12 @@ void PlayerApp::run_command(const Action& action) {
             show_position();
             break;
         case Command::SeekBackward:
-            seek_by(-10 * kNsPerSec);
-            break;
         case Command::SeekForward:
-            seek_by(10 * kNsPerSec);
-            break;
         case Command::SeekBackwardShort:
-            seek_by(-3 * kNsPerSec);
-            break;
         case Command::SeekForwardShort:
-            seek_by(3 * kNsPerSec);
-            break;
         case Command::SeekBackwardLong:
-            seek_by(-60 * kNsPerSec);
-            break;
         case Command::SeekForwardLong:
-            seek_by(60 * kNsPerSec);
+            seek_by(seek_step_ns(action.command));
             break;
         case Command::PreviousChapter:
         case Command::NextChapter: {

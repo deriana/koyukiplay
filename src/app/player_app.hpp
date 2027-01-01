@@ -86,6 +86,7 @@ private:
     bool draw_frame();
     static bool SDLCALL draw_during_resize(void* app, SDL_Event* event);
     void handle_key(const SDL_KeyboardEvent& key);
+    void handle_key_up(const SDL_KeyboardEvent& key);
     void handle_file_drop(const SDL_Event& event);
     void open_file_dialog(FileDialog::Kind kind);
     void take_dialog_result();
@@ -212,6 +213,7 @@ private:
     uint32_t fps_frames_{0};
     double render_fps_{0.0};
     uint64_t last_input_ms_{0};
+    SDL_Keycode skimming_key_{SDLK_UNKNOWN}; // Held down to run through the file
 };
 
 } // namespace koyuki::app

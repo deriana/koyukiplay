@@ -61,7 +61,7 @@ Start `koyukiplay.exe` and drop a video, a folder, or a subtitle file into the w
 .\build\windows-msvc-release\koyukiplay.exe --sw path\to\anime.mkv
 ```
 
-On Linux, a file opened while the player runs plays in the open window and joins its playlist. `--new-window` opens another window instead, and so does `--sw`.
+A file opened while the player runs plays in the open window and joins its playlist. `--new-window` opens another window instead, and so does `--sw`.
 
 During playback the picture stays clear: move the mouse to the bottom for the controls, or to the top for the menus.
 
@@ -72,7 +72,7 @@ During playback the picture stays clear: move the mouse to the bottom for the co
 | `P`, `Ctrl+T` | Floating window, always on top |
 | Right click | Menu |
 | Wheel, `Up` / `Down`, `M` | Volume, mute |
-| `Left` / `Right` | Seek ±10 s (`Shift` ±3 s, `Ctrl` ±1 min) |
+| `Left` / `Right` | Seek ±10 s (`Shift` ±3 s, `Ctrl` ±1 min); hold to run through the file with pictures |
 | `Ctrl+Shift` with `Left` / `Right` | Previous / next file |
 | `PgUp` / `PgDn` | Next / previous chapter |
 | `,` / `.` | Previous / next picture |

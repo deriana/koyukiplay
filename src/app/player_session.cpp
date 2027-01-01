@@ -3,6 +3,9 @@
 #include "app/utf8_path.hpp"
 #include "core/logger.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <utility>
 
 namespace koyuki::app {
@@ -40,6 +43,7 @@ void PlayerSession::release_and_close() {
     repeat_end_ns_ = demux::kNoPtsNs;
     scrubbing_ = false;
     scrub_pending_ = false;
+    skim_step_ns_ = 0;
 }
 
 bool PlayerSession::open(std::string_view utf8_path) {
@@ -86,6 +90,7 @@ void PlayerSession::play() {
 
 void PlayerSession::pause() {
     resume_after_scrub_ = false;
+    resume_after_skim_ = false;
     if (state_ == PlayerState::Playing) {
         engine_.pause();
         state_ = PlayerState::Paused;
@@ -104,6 +109,7 @@ void PlayerSession::seek_ns(int64_t target_ns) {
     if (!has_media()) {
         return;
     }
+    end_skimming();
     engine_.seek_ns(target_ns);
     resume_from_end();
 }
@@ -117,6 +123,7 @@ void PlayerSession::resume_from_end() {
 
 void PlayerSession::seek_relative_ns(int64_t delta_ns) {
     if (has_media()) {
+        end_skimming();
         seek_ns(engine_.stats().position_ns + delta_ns);
     }
 }
@@ -158,6 +165,7 @@ void PlayerSession::scrub_ns(int64_t target_ns) {
         return;
     }
     if (!scrubbing_) {
+        end_skimming();
         scrubbing_ = true;
         resume_after_scrub_ = state_ != PlayerState::Paused;
         engine_.pause();
@@ -181,7 +189,59 @@ void PlayerSession::end_scrub() {
     }
 }
 
+void PlayerSession::start_skimming(int64_t step_ns) {
+    if (!has_media() || scrubbing_ || step_ns == 0) {
+        return;
+    }
+    if (!is_skimming()) {
+        skim_target_ns_ = engine_.stats().position_ns;
+        resume_after_skim_ = state_ != PlayerState::Paused;
+        engine_.pause();
+    }
+    skim_step_ns_ = step_ns;
+}
+
+void PlayerSession::end_skimming() {
+    if (!is_skimming()) {
+        return;
+    }
+    skim_step_ns_ = 0;
+    engine_.seek_ns(skim_target_ns_);
+    if (resume_after_skim_) {
+        engine_.play();
+        state_ = PlayerState::Playing;
+    }
+}
+
+void PlayerSession::skim() {
+    // Ten steps a second can still be followed, and each waits for the picture of the one before.
+    constexpr auto kStepTime = std::chrono::milliseconds(100);
+    const auto now = std::chrono::steady_clock::now();
+    if (engine_.is_seeking() || now - last_skim_step_ < kStepTime) {
+        return;
+    }
+    last_skim_step_ = now;
+    const demux::MediaInfo& media = media_info();
+    int64_t target_ns = std::max(skim_target_ns_ + skim_step_ns_, media.start_ns);
+    if (media.duration_ns > 0) {
+        target_ns = std::min(target_ns, media.start_ns + media.duration_ns);
+    }
+    if (target_ns == skim_target_ns_) {
+        return; // At the start or the end
+    }
+    skim_target_ns_ = target_ns;
+    // Key frames are up to ten seconds apart, so smaller steps would show the same one again.
+    constexpr int64_t kKeyFramesFromNs = 10000000000;
+    engine_.seek_ns(target_ns,
+                    std::abs(skim_step_ns_) >= kKeyFramesFromNs ? SeekPicture::KeyFrame
+                                                                : SeekPicture::Exact);
+}
+
 void PlayerSession::update() {
+    if (is_skimming()) {
+        skim();
+        return;
+    }
     if (scrubbing_) {
         if (scrub_pending_ && !engine_.is_seeking()) {
             scrub_pending_ = false;

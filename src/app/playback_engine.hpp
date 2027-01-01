@@ -73,6 +73,11 @@ struct PlaybackStats {
 #pragma warning(disable : 4324) // padded due to alignas(64)/alignas(32) lock-free & SIMD members
 #endif
 
+enum class SeekPicture : uint8_t {
+    Exact,   // The one at the target. Everything since the key frame before it has to be decoded.
+    KeyFrame // The key frame before the target, which is there much sooner.
+};
+
 // Coordinates the 5 isolated thread domains (PRD §3.2):
 // Main/Render, Demuxer, Video Decoder, Audio Decoder, and OS Real-Time Audio Callback.
 class PlaybackEngine {
@@ -99,7 +104,7 @@ public:
     void play() noexcept;
     void pause() noexcept;
     void toggle_pause() noexcept;
-    void seek_ns(int64_t target_ns) noexcept;
+    void seek_ns(int64_t target_ns, SeekPicture picture = SeekPicture::Exact) noexcept;
     void seek_relative_ns(int64_t delta_ns) noexcept;
     // While paused: shows the next or the previous picture. Sound follows on play(). Main thread
     // only.
@@ -290,7 +295,9 @@ private:
     std::atomic<bool> seek_requested_{false};
     std::atomic<bool> seek_in_flight_{false};
     std::atomic<int64_t> pending_seek_ns_{0};
+    std::atomic<SeekPicture> pending_seek_picture_{SeekPicture::Exact};
     std::atomic<int64_t> seek_target_ns_{0};
+    std::atomic<bool> at_key_frame_{false}; // The latest seek was for a key frame
     std::atomic<uint64_t> seek_epoch_{0};
     std::atomic<double> target_speed_{1.0};
     std::atomic<double> volume_{1.0};

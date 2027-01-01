@@ -2,6 +2,7 @@
 
 #include "app/playback_engine.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -61,6 +62,12 @@ public:
     void end_scrub();
     [[nodiscard]] bool is_scrubbing() const noexcept { return scrubbing_; }
 
+    // Holding a seek key: moves on by `step_ns` again and again and shows a picture every time,
+    // like a fast forward. May be called again to change the step.
+    void start_skimming(int64_t step_ns);
+    void end_skimming();
+    [[nodiscard]] bool is_skimming() const noexcept { return skim_step_ns_ != 0; }
+
     // Call once per display refresh.
     void update();
 
@@ -80,6 +87,7 @@ public:
 
 private:
     void release_and_close();
+    void skim();
 
     PlaybackEngine engine_;
     PlaybackOptions options_{};
@@ -96,6 +104,11 @@ private:
     bool resume_after_scrub_{false};
     int64_t scrub_target_ns_{0};
     bool scrub_pending_{false};
+
+    int64_t skim_step_ns_{0};
+    int64_t skim_target_ns_{0};
+    bool resume_after_skim_{false};
+    std::chrono::steady_clock::time_point last_skim_step_{};
 };
 
 } // namespace koyuki::app

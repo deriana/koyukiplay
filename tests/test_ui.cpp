@@ -133,6 +133,19 @@ public:
         frames(2);
     }
 
+    // What the system sends while a key is down, here once for every picture on screen.
+    void repeat_key(SDL_Keycode code) {
+        SDL_Event event{};
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.windowID = SDL_GetWindowID(app.window());
+        event.key.which = kMadeUpKeyboard;
+        event.key.key = code;
+        event.key.down = true;
+        event.key.repeat = true;
+        SDL_PushEvent(&event);
+        frames(1);
+    }
+
     koyuki::gpu::RgbaImage shot(const std::string& name) {
         app.renderer().request_window_capture();
         frames(1);
@@ -279,7 +292,7 @@ TEST_CASE("The window opens without a file and plays several in a row", "[ui]") 
     (void)ui.shot("03_failed");
 }
 
-#if defined(__linux__)
+#if defined(_WIN32) || defined(__linux__)
 TEST_CASE("A second start plays its file in the window that is open", "[ui]") {
     REQUIRE_MEDIA("sync.mkv");
     REQUIRE_MEDIA("video_only.mkv");
@@ -945,6 +958,33 @@ TEST_CASE("An arrow skips ten seconds and three with Shift", "[ui]") {
     REQUIRE(reaches(start + 3.0));
     ui.key(SDLK_LEFT, SDL_KMOD_LSHIFT);
     REQUIRE(reaches(start));
+}
+
+TEST_CASE("Holding an arrow shows pictures on the way", "[ui]") {
+    REQUIRE_MEDIA("long.mkv");
+    const ConfigFolder folder;
+    Driver ui(folder.config());
+    ui.open(media("long.mkv"));
+    REQUIRE(ui.wait_for_picture());
+    const double start = ui.position_s();
+    const auto& session = ui.app.session();
+
+    int pictures = 0;
+    double last = start;
+    REQUIRE(ui.run_until([&] {
+        ui.repeat_key(SDLK_RIGHT);
+        if (!session.engine().is_seeking() && ui.position_s() > last + 5.0) {
+            last = ui.position_s();
+            ++pictures;
+        }
+        return pictures == 8;
+    }));
+    REQUIRE(session.is_skimming());
+    ui.key(SDLK_RIGHT); // Ends with the key going up
+    REQUIRE_FALSE(session.is_skimming());
+    REQUIRE(session.state() == PlayerState::Playing);
+    REQUIRE(ui.position_s() > start + 75.0);
+    REQUIRE(ui.wait_for_picture());
 }
 
 TEST_CASE("Ctrl with an arrow skips one minute", "[ui]") {

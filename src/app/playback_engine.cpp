@@ -201,6 +201,7 @@ core::Result<demux::MediaInfo> PlaybackEngine::open(std::string_view utf8_path,
     seek_requested_.store(false, std::memory_order_release);
     seek_in_flight_.store(false, std::memory_order_release);
     seek_target_ns_.store(info.start_ns, std::memory_order_release);
+    at_key_frame_.store(false, std::memory_order_release);
     seek_epoch_.store(0, std::memory_order_release);
     target_speed_.store(1.0, std::memory_order_release);
     audio_clock_epoch_.store(kNoEpoch, std::memory_order_release);
@@ -370,7 +371,7 @@ bool PlaybackEngine::master_clock_ns(int64_t& out_ns) const noexcept {
     return true;
 }
 
-void PlaybackEngine::seek_ns(int64_t target_ns) noexcept {
+void PlaybackEngine::seek_ns(int64_t target_ns, SeekPicture picture) noexcept {
     if (!open_.load(std::memory_order_acquire)) {
         return;
     }
@@ -384,6 +385,7 @@ void PlaybackEngine::seek_ns(int64_t target_ns) noexcept {
     stepped_to_ns_.store(demux::kNoPtsNs, std::memory_order_release);
     step_requested_ = false;
     pending_seek_ns_.store(clamped, std::memory_order_release);
+    pending_seek_picture_.store(picture, std::memory_order_release);
     seek_requested_.store(true, std::memory_order_release);
 
     // Wake the demuxer if it is blocked on a full packet queue. Only the demuxer empties the
@@ -630,7 +632,11 @@ core::FramePool<decode::VideoFrame>::Handle PlaybackEngine::poll_video_frame() n
                            sync::AvSynchronizer::kSyncToleranceNs)) {
             presented_epoch_ = frame_epoch;
             presented_pts_ns_ = pts_ns;
-            wall_clock_.start(pts_ns, steady_now_ns());
+            // A key frame stands in for the target, so the time does not go back to it.
+            wall_clock_.start(at_key_frame_.load(std::memory_order_acquire)
+                                  ? seek_target_ns_.load(std::memory_order_acquire)
+                                  : pts_ns,
+                              steady_now_ns());
             (void)sync_.evaluate(pts_ns, pts_ns);
             pacer_.on_video_frame(pts_ns);
             return std::move(pending_video_frame_);
@@ -985,6 +991,7 @@ void PlaybackEngine::handle_pending_seek() {
     seek_in_flight_.store(true, std::memory_order_release);
     seek_requested_.store(false, std::memory_order_release);
     const int64_t target_ns = pending_seek_ns_.load(std::memory_order_acquire);
+    const bool exact = pending_seek_picture_.load(std::memory_order_acquire) == SeekPicture::Exact;
 
     // Delayed sound and subtitles for the target lie further back in the file.
     const int64_t reach_back = std::max({int64_t{0},
@@ -995,6 +1002,7 @@ void PlaybackEngine::handle_pending_seek() {
     } else {
         const uint64_t epoch = media_source_.seek_epoch();
         seek_target_ns_.store(target_ns, std::memory_order_release);
+        at_key_frame_.store(!exact, std::memory_order_release);
         seek_epoch_.store(epoch, std::memory_order_release);
         sync_.reset();
         demux_eof_.store(false, std::memory_order_release);
@@ -1002,7 +1010,7 @@ void PlaybackEngine::handle_pending_seek() {
         audio_eof_.store(!has_audio_, std::memory_order_release);
 
         if (has_video_) {
-            video_pkt_queue_.flush_and_push_marker(epoch, target_ns);
+            video_pkt_queue_.flush_and_push_marker(epoch, exact ? target_ns : demux::kNoPtsNs);
         }
         if (has_audio_) {
             audio_pkt_queue_.flush_and_push_marker(epoch, target_ns);

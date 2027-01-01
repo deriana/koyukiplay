@@ -112,22 +112,27 @@ void PlayerApp::shape_floating_window(int right, int bottom, int width) {
 }
 
 void PlayerApp::correct_position_on_x11() {
-    // SDL measures the new frame before the window manager has made it, so the window ends up lower
-    // by the height of its title bar, and lower again the next time.
+    // The window manager makes the new frame a little later. Until SDL knows its size, the window
+    // ends up lower by the height of the title bar, so ask again until it stays in its place.
     const char* driver = SDL_GetCurrentVideoDriver();
     if (driver == nullptr || std::string_view(driver) != "x11") {
         return;
     }
     SDL_Window* window = window_.get();
-    SDL_SyncWindow(window);
-    SDL_Point now{};
-    SDL_GetWindowPosition(window, &now.x, &now.y);
-    const int dx = now.x - normal_rect_.x;
-    const int dy = now.y - normal_rect_.y;
-    const int largest_frame = to_window_units(100.0f);
-    if ((dx != 0 || dy != 0) && std::abs(dx) < largest_frame && std::abs(dy) < largest_frame) {
-        SDL_SetWindowPosition(window, normal_rect_.x - dx, normal_rect_.y - dy);
+    constexpr uint64_t kGiveUpAfterMs = 300; // Some window managers choose the place themselves.
+    const uint64_t give_up_at = SDL_GetTicks() + kGiveUpAfterMs;
+    int times_right = 0;
+    while (times_right < 3 && SDL_GetTicks() < give_up_at) {
         SDL_SyncWindow(window);
+        SDL_Point now{};
+        SDL_GetWindowPosition(window, &now.x, &now.y);
+        if (now.x == normal_rect_.x && now.y == normal_rect_.y) {
+            ++times_right;
+        } else {
+            times_right = 0;
+            SDL_SetWindowPosition(window, normal_rect_.x, normal_rect_.y);
+        }
+        SDL_Delay(5);
     }
 }
 
